@@ -1,0 +1,1273 @@
+import { create } from 'zustand';
+import { smartAutoDetectFaceMap } from '../engine/faceAutoDetect';
+import {
+  createNeutralBlendshapes,
+  getMirroredRole,
+  type FaceBlendshapes,
+} from '../engine/faceRigMath';
+import { getLightingPreset } from '../engine/lightingPresets';
+import {
+  ARMOR_SLOT_ORDER,
+  clampOffsetTransform,
+  createDefaultEquipmentConfig,
+  createDefaultSocketOffset,
+  createDefaultWorldPropOffset,
+} from '../engine/itemVoxelExtruder';
+import {
+  createStarterResourcePack,
+  parseResourcePackZip,
+  parseStandaloneTexturePng,
+} from '../engine/resourcePackLoader';
+import type {
+  ArmorSlotId,
+  EquipmentConfig,
+  EquipmentSocketId,
+  LoadedResourcePack,
+  OffsetTransform,
+} from '../engine/resourcePackTypes';
+import {
+  loadFaceMapFromStorage,
+  loadWorkspacePrefs,
+  parseProfileJson,
+  sanitizePropsConfig,
+  saveFaceMapToStorage,
+  saveWorkspacePrefs,
+  serializeProfileToJson,
+  type BlockRigProfileV1,
+} from '../engine/profileSerializer';
+import {
+  PELVIS_OFFSET_MAX_PX,
+  PELVIS_OFFSET_MIN_PX,
+  POSE_PRESETS,
+  applyBoneBendAngleDeg,
+  clamp,
+  clampBoneRotation,
+  clonePoseData,
+  loadPoseFromStorage,
+  mirrorPoseLR,
+  parsePoseJson,
+  round1,
+  savePoseToStorage,
+  serializePoseToJson,
+  type AvatarPoseData,
+  type BoneEulerDeg,
+  type PoseBoneId,
+  type PosePresetId,
+} from '../engine/poseMath';
+import {
+  loadDemoSkins,
+  parseSkinFile,
+  parseSkinFromDataUrl,
+} from '../engine/skinParser';
+import type {
+  AvatarPropsConfig,
+  BackgroundMode,
+  BackPropId,
+  CameraPresetId,
+  EmoteId,
+  FaceFeatureMap,
+  FaceFeatureRole,
+  HandPropId,
+  HeadPropId,
+  LightingConfig,
+  LightingPresetId,
+  ModelType,
+  OuterLayerPartKey,
+  OuterLayerVisibility,
+  ParsedSkin,
+  RigMetrics,
+} from '../engine/types';
+import {
+  studioTrackingController,
+  type TrackerStatus,
+} from '../tracking/faceTracker';
+import {
+  DEFAULT_TRACKING_SETTINGS,
+  type TrackingSettings,
+} from '../tracking/trackingMath';
+
+export type RightDockTab = 'tracking' | 'lighting';
+
+export type ExpressionTestId = 'neutral' | 'wink' | 'surprised' | 'happy' | 'focused';
+
+export const EXPRESSION_TEST_PRESETS: Record<ExpressionTestId, FaceBlendshapes> = {
+  neutral: createNeutralBlendshapes(),
+  wink: {
+    ...createNeutralBlendshapes(),
+    eyeBlinkRight: 1,
+    browOuterUpLeft: 0.55,
+    mouthSmile: 0.72,
+    eyeLookX: 0.25,
+  },
+  surprised: {
+    ...createNeutralBlendshapes(),
+    browInnerUp: 0.95,
+    browOuterUpLeft: 0.85,
+    browOuterUpRight: 0.85,
+    jawOpen: 0.85,
+    eyeLookY: 0.25,
+  },
+  happy: {
+    ...createNeutralBlendshapes(),
+    browOuterUpLeft: 0.35,
+    browOuterUpRight: 0.35,
+    mouthSmile: 0.95,
+    jawOpen: 0.42,
+  },
+  focused: {
+    ...createNeutralBlendshapes(),
+    browDownLeft: 0.85,
+    browDownRight: 0.85,
+    eyeLookX: -0.35,
+    mouthSmile: 0.1,
+  },
+};
+
+export interface StudioState {
+  // Skins & Rig
+  demoSkins: ParsedSkin[];
+  activeSkin: ParsedSkin;
+  modelType: ModelType;
+  modelTypeOverridden: boolean;
+  extrusionDepth: number;
+  outerLayers: OuterLayerVisibility;
+  rigMetrics: RigMetrics;
+  uploadError: string | null;
+  isUploading: boolean;
+
+  // Phase 2: Interactive Face Mapping & Live Blendshapes
+  faceMap: FaceFeatureMap;
+  faceBlendshapes: FaceBlendshapes;
+  activeExpressionPreset: ExpressionTestId | 'custom';
+  autoBlink: boolean;
+  lastSavedAt: number | null;
+  profileMessage: string | null;
+  profileError: string | null;
+
+  // Lighting & Shading
+  lighting: LightingConfig;
+
+  // Background & OBS Stream Mode
+  backgroundMode: BackgroundMode;
+  customBgColor: string;
+  streamMode: boolean;
+
+  // Camera & Animation
+  cameraPreset: CameraPresetId;
+  cameraPresetVersion: number;
+  idleEnabled: boolean;
+  activeEmote: EmoteId;
+  emoteVersion: number;
+
+  // Workspace Layout
+  leftDockOpen: boolean;
+  rightDockOpen: boolean;
+  rightDockTab: RightDockTab;
+  faceMapperOpen: boolean;
+
+  // Phase 3: Real-Time Webcam Face Tracking & Mic Lip-Sync
+  webcamStatus: TrackerStatus;
+  micStatus: TrackerStatus;
+  trackingError: string | null;
+  trackingSettings: TrackingSettings;
+  calibratedAt: number | null;
+
+  // Phase 4: 3D Voxel Accessories & OBS Snapshot / WebM Capture
+  props: AvatarPropsConfig;
+  isRecording: boolean;
+  recordingSeconds: number;
+  captureNotice: string | null;
+  snapshotRequestVersion: number;
+  snapshotForceTransparent: boolean;
+  recordToggleVersion: number;
+
+  // Milestone A: Articulated Bendable Rig & Manual Pose Studio
+  poseEditorOpen: boolean;
+  selectedBoneId: PoseBoneId | null;
+  poseData: AvatarPoseData;
+  activePosePreset: PosePresetId | 'custom';
+  poseLockEnabled: boolean;
+  idleSwayAmount: number;
+  showGizmos: boolean;
+  poseMessage: string | null;
+  poseError: string | null;
+
+  // Milestone B: Resource Packs, 3D Extruded Items, Bendable Armor & World Props
+  equipmentPanelOpen: boolean;
+  starterPack: LoadedResourcePack;
+  activeResourcePack: LoadedResourcePack;
+  equipment: EquipmentConfig;
+  isLoadingPack: boolean;
+  packLoadProgress: number;
+  packMessage: string | null;
+  packError: string | null;
+
+  // Actions
+  selectPresetSkin: (id: string) => void;
+  uploadSkinFile: (file: File) => Promise<void>;
+  clearUploadError: () => void;
+  setModelType: (type: ModelType) => void;
+  resetModelTypeAuto: () => void;
+  setExtrusionDepth: (depth: number) => void;
+  toggleOuterLayer: (key: OuterLayerPartKey) => void;
+  setAllOuterLayers: (visible: boolean) => void;
+  setRigMetrics: (metrics: RigMetrics) => void;
+
+  // Phase 2 Face Mapper Actions
+  paintFaceCell: (x: number, y: number, role: FaceFeatureRole, mirror?: boolean) => void;
+  setEyelidColor: (hex: string) => void;
+  setMouthInteriorColor: (hex: string) => void;
+  runSmartAutoMap: () => void;
+  clearFaceMap: () => void;
+  setFaceBlendshape: <K extends keyof FaceBlendshapes>(key: K, value: FaceBlendshapes[K]) => void;
+  applyExpressionPreset: (id: ExpressionTestId) => void;
+  setAutoBlink: (enabled: boolean) => void;
+  exportProfileJson: () => string;
+  importProfileFile: (file: File) => Promise<void>;
+  clearProfileNotice: () => void;
+
+  applyLightingPreset: (presetId: LightingPresetId) => void;
+  updateLightingField: <K extends keyof LightingConfig>(
+    key: K,
+    value: LightingConfig[K],
+  ) => void;
+
+  setBackgroundMode: (mode: BackgroundMode) => void;
+  setCustomBgColor: (hex: string) => void;
+  setStreamMode: (enabled: boolean) => void;
+  toggleStreamMode: () => void;
+
+  setCameraPreset: (preset: CameraPresetId) => void;
+  setIdleEnabled: (enabled: boolean) => void;
+  triggerEmote: (emote: EmoteId) => void;
+
+  setLeftDockOpen: (open: boolean) => void;
+  setRightDockOpen: (open: boolean) => void;
+  setRightDockTab: (tab: RightDockTab) => void;
+  setFaceMapperOpen: (open: boolean) => void;
+
+  // Phase 3 Live Tracking Actions
+  startWebcamTracking: () => Promise<void>;
+  stopWebcamTracking: () => void;
+  startMicLipSync: () => Promise<void>;
+  stopMicLipSync: () => void;
+  calibrateTrackingCenter: () => void;
+  resetTrackingCalibration: () => void;
+  updateTrackingSetting: <K extends keyof TrackingSettings>(
+    key: K,
+    value: TrackingSettings[K],
+  ) => void;
+  resetTrackingSettings: () => void;
+  clearTrackingError: () => void;
+
+  // Phase 4 Props & Capture Actions
+  setHeadProp: (prop: HeadPropId) => void;
+  setBackProp: (prop: BackPropId) => void;
+  setHandProp: (prop: HandPropId) => void;
+  resetProps: () => void;
+  requestSnapshotPng: (forceTransparent?: boolean) => void;
+  requestToggleRecording: () => void;
+  setRecordingState: (active: boolean, seconds?: number) => void;
+  setCaptureNotice: (notice: string | null) => void;
+
+  // Milestone A Pose Studio Actions
+  setPoseEditorOpen: (open: boolean) => void;
+  selectBone: (boneId: PoseBoneId | null) => void;
+  setBoneRotation: (boneId: PoseBoneId, euler: BoneEulerDeg) => void;
+  setBoneAxisAngle: (boneId: PoseBoneId, axis: 'x' | 'y' | 'z', deg: number) => void;
+  setBoneBendAngle: (boneId: PoseBoneId, bendDeg: number) => void;
+  setPelvisOffsetY: (offsetPx: number) => void;
+  applyPosePreset: (presetId: PosePresetId) => void;
+  mirrorPose: () => void;
+  resetSelectedBone: () => void;
+  resetFullPose: () => void;
+  setPoseLockEnabled: (enabled: boolean) => void;
+  setIdleSwayAmount: (amount: number) => void;
+  setShowGizmos: (show: boolean) => void;
+  exportPoseJson: () => string;
+  importPoseFile: (file: File) => Promise<void>;
+  clearPoseNotice: () => void;
+
+  // Milestone B Resource Pack & Equipment Actions
+  setEquipmentPanelOpen: (open: boolean) => void;
+  importResourcePackZip: (file: File) => Promise<void>;
+  importStandaloneTexture: (
+    file: File,
+    kind: 'item' | 'block' | 'armor1' | 'armor2',
+    targetSocket?: EquipmentSocketId,
+  ) => Promise<void>;
+  resetToStarterPack: () => void;
+  equipSocketAsset: (socket: EquipmentSocketId, assetId: string | null) => void;
+  setSocketEnchanted: (socket: EquipmentSocketId, enchanted: boolean) => void;
+  updateSocketOffset: (socket: EquipmentSocketId, partial: Partial<OffsetTransform>) => void;
+  resetSocketOffset: (socket: EquipmentSocketId) => void;
+  equipArmorSlot: (slot: ArmorSlotId, armorSetId: string | null) => void;
+  equipFullArmorSet: (armorSetId: string | null) => void;
+  setArmorSlotEnchanted: (slot: ArmorSlotId, enchanted: boolean) => void;
+  setAllArmorEnchanted: (enchanted: boolean) => void;
+  equipWorldProp: (assetId: string | null) => void;
+  setWorldPropEmissive: (emissive: boolean, color?: string) => void;
+  updateWorldPropOffset: (partial: Partial<OffsetTransform>) => void;
+  resetWorldPropOffset: () => void;
+  clearAllEquipment: () => void;
+  clearPackNotice: () => void;
+}
+
+function resolveInitialFaceMap(skin: ParsedSkin): FaceFeatureMap {
+  const saved = loadFaceMapFromStorage(skin.id);
+  if (saved) return saved;
+  return {
+    grid: [...skin.autoFaceMap.grid],
+    eyelidColor: skin.autoFaceMap.eyelidColor,
+    mouthInteriorColor: skin.autoFaceMap.mouthInteriorColor,
+  };
+}
+
+const initialDemos = loadDemoSkins();
+const initialSkin = initialDemos[0];
+const initialFaceMap = resolveInitialFaceMap(initialSkin);
+const initialWorkspace = loadWorkspacePrefs();
+const initialSavedPose = loadPoseFromStorage();
+const initialPoseData = initialSavedPose ?? clonePoseData(POSE_PRESETS['idle-standing']);
+const initialStarterPack = createStarterResourcePack();
+
+function inferEmissiveColor(nameOrId: string): string {
+  const lower = nameOrId.toLowerCase();
+  if (lower.includes('amethyst') || lower.includes('crying_obsidian')) return '#b874ff';
+  if (lower.includes('soul') || lower.includes('sea_lantern')) return '#4de1ff';
+  if (lower.includes('emerald')) return '#3ce88a';
+  if (lower.includes('redstone')) return '#ff5252';
+  return '#ffbe55';
+}
+
+export const useStudioStore = create<StudioState>((set, get) => ({
+  demoSkins: initialDemos,
+  activeSkin: initialSkin,
+  modelType: initialSkin.detectedModelType,
+  modelTypeOverridden: false,
+  extrusionDepth: initialWorkspace?.extrusionDepth ?? 0.6,
+  outerLayers: {
+    hat: true,
+    jacket: true,
+    leftSleeve: true,
+    rightSleeve: true,
+    leftPants: true,
+    rightPants: true,
+  },
+  rigMetrics: {
+    outerVoxelCount: initialSkin.outerLayerPixelCount,
+    outerQuadCount: 0,
+    outerTriangleCount: 0,
+  },
+  uploadError: null,
+  isUploading: false,
+
+  faceMap: initialFaceMap,
+  faceBlendshapes: createNeutralBlendshapes(),
+  activeExpressionPreset: 'neutral',
+  autoBlink: true,
+  lastSavedAt: null,
+  profileMessage: null,
+  profileError: null,
+
+  lighting: getLightingPreset('studio-soft'),
+
+  backgroundMode: 'studio',
+  customBgColor: '#1b2234',
+  streamMode: false,
+
+  cameraPreset: 'full-body',
+  cameraPresetVersion: 0,
+  idleEnabled: true,
+  activeEmote: 'none',
+  emoteVersion: 0,
+
+  leftDockOpen: true,
+  rightDockOpen: true,
+  rightDockTab: 'lighting',
+  faceMapperOpen: false,
+
+  webcamStatus: 'idle',
+  micStatus: 'idle',
+  trackingError: null,
+  trackingSettings: { ...DEFAULT_TRACKING_SETTINGS },
+  calibratedAt: null,
+
+  props: initialWorkspace?.props ?? { head: 'none', back: 'none', hand: 'none' },
+  isRecording: false,
+  recordingSeconds: 0,
+  captureNotice: null,
+  snapshotRequestVersion: 0,
+  snapshotForceTransparent: false,
+  recordToggleVersion: 0,
+
+  poseEditorOpen: false,
+  selectedBoneId: null,
+  poseData: initialPoseData,
+  activePosePreset: initialSavedPose ? 'custom' : 'idle-standing',
+  poseLockEnabled: false,
+  idleSwayAmount: 0.45,
+  showGizmos: true,
+  poseMessage: null,
+  poseError: null,
+
+  equipmentPanelOpen: false,
+  starterPack: initialStarterPack,
+  activeResourcePack: initialStarterPack,
+  equipment: createDefaultEquipmentConfig(),
+  isLoadingPack: false,
+  packLoadProgress: 0,
+  packMessage: null,
+  packError: null,
+
+  selectPresetSkin: (id) => {
+    const found = get().demoSkins.find((s) => s.id === id);
+    if (!found) return;
+    set({
+      activeSkin: found,
+      modelType: found.detectedModelType,
+      modelTypeOverridden: false,
+      faceMap: resolveInitialFaceMap(found),
+      uploadError: null,
+      profileError: null,
+    });
+  },
+
+  uploadSkinFile: async (file) => {
+    set({ isUploading: true, uploadError: null });
+    try {
+      const parsed = await parseSkinFile(file);
+      const nextFaceMap = {
+        grid: [...parsed.autoFaceMap.grid],
+        eyelidColor: parsed.autoFaceMap.eyelidColor,
+        mouthInteriorColor: parsed.autoFaceMap.mouthInteriorColor,
+      };
+      set({
+        activeSkin: parsed,
+        modelType: parsed.detectedModelType,
+        modelTypeOverridden: false,
+        faceMap: nextFaceMap,
+        isUploading: false,
+        uploadError: null,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to load skin PNG.';
+      set({ isUploading: false, uploadError: message });
+    }
+  },
+
+  clearUploadError: () => set({ uploadError: null }),
+
+  setModelType: (type) =>
+    set((state) => ({
+      modelType: type,
+      modelTypeOverridden: type !== state.activeSkin.detectedModelType,
+    })),
+
+  resetModelTypeAuto: () =>
+    set((state) => ({
+      modelType: state.activeSkin.detectedModelType,
+      modelTypeOverridden: false,
+    })),
+
+  setExtrusionDepth: (depth) => {
+    const clamped = Math.max(0.4, Math.min(1.0, depth));
+    saveWorkspacePrefs({ props: get().props, extrusionDepth: clamped });
+    set({ extrusionDepth: clamped });
+  },
+
+  toggleOuterLayer: (key) =>
+    set((state) => ({
+      outerLayers: {
+        ...state.outerLayers,
+        [key]: !state.outerLayers[key],
+      },
+    })),
+
+  setAllOuterLayers: (visible) =>
+    set({
+      outerLayers: {
+        hat: visible,
+        jacket: visible,
+        leftSleeve: visible,
+        rightSleeve: visible,
+        leftPants: visible,
+        rightPants: visible,
+      },
+    }),
+
+  setRigMetrics: (metrics) => set({ rigMetrics: metrics }),
+
+  paintFaceCell: (x, y, role, mirror = false) => {
+    if (x < 0 || x > 7 || y < 0 || y > 7) return;
+    const state = get();
+    const nextGrid = [...state.faceMap.grid];
+    let changed = false;
+
+    const idx = y * 8 + x;
+    if (nextGrid[idx] !== role) {
+      nextGrid[idx] = role;
+      changed = true;
+    }
+
+    if (mirror) {
+      const mx = 7 - x;
+      const mIdx = y * 8 + mx;
+      const mRole = getMirroredRole(role);
+      if (mx !== x && nextGrid[mIdx] !== mRole) {
+        nextGrid[mIdx] = mRole;
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+    const nextMap: FaceFeatureMap = {
+      ...state.faceMap,
+      grid: nextGrid,
+    };
+    saveFaceMapToStorage(state.activeSkin.id, nextMap);
+    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+  },
+
+  setEyelidColor: (hex) => {
+    const state = get();
+    const nextMap: FaceFeatureMap = {
+      ...state.faceMap,
+      eyelidColor: hex,
+    };
+    saveFaceMapToStorage(state.activeSkin.id, nextMap);
+    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+  },
+
+  setMouthInteriorColor: (hex) => {
+    const state = get();
+    const nextMap: FaceFeatureMap = {
+      ...state.faceMap,
+      mouthInteriorColor: hex,
+    };
+    saveFaceMapToStorage(state.activeSkin.id, nextMap);
+    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+  },
+
+  runSmartAutoMap: () => {
+    const state = get();
+    const detected = smartAutoDetectFaceMap(state.activeSkin.rgba);
+    saveFaceMapToStorage(state.activeSkin.id, detected);
+    set({
+      faceMap: detected,
+      lastSavedAt: Date.now(),
+      profileMessage: 'Smart Auto-Map applied',
+      profileError: null,
+    });
+  },
+
+  clearFaceMap: () => {
+    const state = get();
+    const cleared: FaceFeatureMap = {
+      grid: new Array(64).fill('none'),
+      eyelidColor: state.faceMap.eyelidColor,
+      mouthInteriorColor: state.faceMap.mouthInteriorColor,
+    };
+    saveFaceMapToStorage(state.activeSkin.id, cleared);
+    set({ faceMap: cleared, lastSavedAt: Date.now() });
+  },
+
+  setFaceBlendshape: (key, value) =>
+    set((state) => ({
+      faceBlendshapes: {
+        ...state.faceBlendshapes,
+        [key]: value,
+      },
+      activeExpressionPreset: 'custom',
+    })),
+
+  applyExpressionPreset: (id) =>
+    set({
+      faceBlendshapes: { ...EXPRESSION_TEST_PRESETS[id] },
+      activeExpressionPreset: id,
+    }),
+
+  setAutoBlink: (enabled) => set({ autoBlink: enabled }),
+
+  exportProfileJson: () => {
+    const s = get();
+    const profile: BlockRigProfileV1 = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      skinName: s.activeSkin.name,
+      skinPngDataUrl: s.activeSkin.previewDataUrl,
+      modelType: s.modelType,
+      extrusionDepth: s.extrusionDepth,
+      outerLayers: { ...s.outerLayers },
+      faceMap: {
+        grid: [...s.faceMap.grid],
+        eyelidColor: s.faceMap.eyelidColor,
+        mouthInteriorColor: s.faceMap.mouthInteriorColor,
+      },
+      lighting: { ...s.lighting },
+      props: { ...s.props },
+    };
+    set({ profileMessage: 'Profile JSON exported', profileError: null });
+    return serializeProfileToJson(profile);
+  },
+
+  importProfileFile: async (file) => {
+    set({ profileError: null, profileMessage: null });
+    try {
+      const text = await file.text();
+      const profile = parseProfileJson(text);
+      const skin = await parseSkinFromDataUrl(profile.skinPngDataUrl, profile.skinName);
+      saveFaceMapToStorage(skin.id, profile.faceMap);
+      const nextProps = sanitizePropsConfig(profile.props);
+      saveWorkspacePrefs({
+        props: nextProps,
+        extrusionDepth: profile.extrusionDepth,
+      });
+      set({
+        activeSkin: skin,
+        modelType: profile.modelType,
+        modelTypeOverridden: profile.modelType !== skin.detectedModelType,
+        extrusionDepth: profile.extrusionDepth,
+        outerLayers: profile.outerLayers,
+        faceMap: profile.faceMap,
+        lighting: profile.lighting,
+        props: nextProps,
+        lastSavedAt: Date.now(),
+        profileMessage: `Loaded profile "${profile.skinName}"`,
+        profileError: null,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to import profile JSON.';
+      set({ profileError: message, profileMessage: null });
+    }
+  },
+
+  clearProfileNotice: () => set({ profileMessage: null, profileError: null }),
+
+  applyLightingPreset: (presetId) => set({ lighting: getLightingPreset(presetId) }),
+
+  updateLightingField: (key, value) =>
+    set((state) => ({
+      lighting: {
+        ...state.lighting,
+        [key]: value,
+      },
+    })),
+
+  setBackgroundMode: (mode) => set({ backgroundMode: mode }),
+  setCustomBgColor: (hex) => set({ customBgColor: hex, backgroundMode: 'custom' }),
+  setStreamMode: (enabled) => set({ streamMode: enabled }),
+  toggleStreamMode: () => set((state) => ({ streamMode: !state.streamMode })),
+
+  setCameraPreset: (preset) =>
+    set((state) => ({
+      cameraPreset: preset,
+      cameraPresetVersion: state.cameraPresetVersion + 1,
+    })),
+
+  setIdleEnabled: (enabled) => set({ idleEnabled: enabled }),
+
+  triggerEmote: (emote) =>
+    set((state) => ({
+      activeEmote: emote,
+      emoteVersion: state.emoteVersion + 1,
+    })),
+
+  setLeftDockOpen: (open) => set({ leftDockOpen: open }),
+  setRightDockOpen: (open) => set({ rightDockOpen: open }),
+  setRightDockTab: (tab) => set({ rightDockTab: tab, rightDockOpen: true }),
+
+  setFaceMapperOpen: (open) =>
+    set((state) => ({
+      faceMapperOpen: open,
+      ...(open
+        ? {
+            poseEditorOpen: false,
+            equipmentPanelOpen: false,
+            selectedBoneId: null,
+            cameraPreset: 'bust' as CameraPresetId,
+            cameraPresetVersion: state.cameraPresetVersion + 1,
+          }
+        : {}),
+    })),
+
+  startWebcamTracking: async () => {
+    set({ webcamStatus: 'loading', trackingError: null });
+    try {
+      studioTrackingController.updateSettings(get().trackingSettings);
+      await studioTrackingController.startWebcam();
+      set({ webcamStatus: 'active', trackingError: null });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to start webcam face tracking.';
+      set({ webcamStatus: 'error', trackingError: message });
+    }
+  },
+
+  stopWebcamTracking: () => {
+    studioTrackingController.stopWebcam();
+    set({ webcamStatus: 'idle' });
+  },
+
+  startMicLipSync: async () => {
+    set({ micStatus: 'loading', trackingError: null });
+    try {
+      studioTrackingController.updateSettings(get().trackingSettings);
+      await studioTrackingController.startMic();
+      set({ micStatus: 'active', trackingError: null });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to start microphone lip-sync.';
+      set({ micStatus: 'error', trackingError: message });
+    }
+  },
+
+  stopMicLipSync: () => {
+    studioTrackingController.stopMic();
+    set({ micStatus: 'idle' });
+  },
+
+  calibrateTrackingCenter: () => {
+    studioTrackingController.calibrateNeutral();
+    set({ calibratedAt: Date.now() });
+  },
+
+  resetTrackingCalibration: () => {
+    studioTrackingController.resetCalibration();
+    set({ calibratedAt: null });
+  },
+
+  updateTrackingSetting: (key, value) => {
+    const next: TrackingSettings = {
+      ...get().trackingSettings,
+      [key]: value,
+    };
+    studioTrackingController.updateSettings(next);
+    set({ trackingSettings: next });
+  },
+
+  resetTrackingSettings: () => {
+    const next: TrackingSettings = { ...DEFAULT_TRACKING_SETTINGS };
+    studioTrackingController.updateSettings(next);
+    set({ trackingSettings: next });
+  },
+
+  clearTrackingError: () => set({ trackingError: null }),
+
+  setHeadProp: (head) => {
+    const nextProps: AvatarPropsConfig = { ...get().props, head };
+    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    set({ props: nextProps });
+  },
+
+  setBackProp: (back) => {
+    const nextProps: AvatarPropsConfig = { ...get().props, back };
+    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    set({ props: nextProps });
+  },
+
+  setHandProp: (hand) => {
+    const nextProps: AvatarPropsConfig = { ...get().props, hand };
+    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    set({ props: nextProps });
+  },
+
+  resetProps: () => {
+    const nextProps: AvatarPropsConfig = { head: 'none', back: 'none', hand: 'none' };
+    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    set({ props: nextProps });
+  },
+
+  requestSnapshotPng: (forceTransparent = false) =>
+    set((state) => ({
+      snapshotRequestVersion: state.snapshotRequestVersion + 1,
+      snapshotForceTransparent: forceTransparent,
+    })),
+
+  requestToggleRecording: () =>
+    set((state) => ({
+      recordToggleVersion: state.recordToggleVersion + 1,
+    })),
+
+  setRecordingState: (active, seconds = 0) =>
+    set({ isRecording: active, recordingSeconds: seconds }),
+
+  setCaptureNotice: (notice) => set({ captureNotice: notice }),
+
+  setPoseEditorOpen: (open) =>
+    set((state) => ({
+      poseEditorOpen: open,
+      ...(open
+        ? {
+            faceMapperOpen: false,
+            equipmentPanelOpen: false,
+            cameraPreset: 'full-body' as CameraPresetId,
+            cameraPresetVersion: state.cameraPresetVersion + 1,
+          }
+        : {
+            selectedBoneId: null,
+          }),
+    })),
+
+  selectBone: (boneId) => set({ selectedBoneId: boneId }),
+
+  setBoneRotation: (boneId, euler) => {
+    const state = get();
+    const clamped = clampBoneRotation(boneId, euler);
+    const nextPose: AvatarPoseData = {
+      ...state.poseData,
+      name: 'Custom Pose',
+      bones: {
+        ...state.poseData.bones,
+        [boneId]: clamped,
+      },
+    };
+    savePoseToStorage(nextPose);
+    set({ poseData: nextPose, activePosePreset: 'custom' });
+  },
+
+  setBoneAxisAngle: (boneId, axis, deg) => {
+    const current = get().poseData.bones[boneId];
+    get().setBoneRotation(boneId, { ...current, [axis]: deg });
+  },
+
+  setBoneBendAngle: (boneId, bendDeg) => {
+    const current = get().poseData.bones[boneId];
+    const nextEuler = applyBoneBendAngleDeg(boneId, current, bendDeg);
+    get().setBoneRotation(boneId, nextEuler);
+  },
+
+  setPelvisOffsetY: (offsetPx) => {
+    const state = get();
+    const clamped = round1(clamp(offsetPx, PELVIS_OFFSET_MIN_PX, PELVIS_OFFSET_MAX_PX));
+    const nextPose: AvatarPoseData = {
+      ...state.poseData,
+      name: 'Custom Pose',
+      pelvisOffsetY: clamped,
+    };
+    savePoseToStorage(nextPose);
+    set({ poseData: nextPose, activePosePreset: 'custom' });
+  },
+
+  applyPosePreset: (presetId) => {
+    const preset = clonePoseData(POSE_PRESETS[presetId]);
+    savePoseToStorage(preset);
+    set({
+      poseData: preset,
+      activePosePreset: presetId,
+      // Auto-enable Pose-Lock Hybrid on expressive stances so sitting/weapon poses hold cleanly!
+      poseLockEnabled: presetId !== 'idle-standing' ? true : get().poseLockEnabled,
+      poseMessage: `Applied "${preset.name}"`,
+      poseError: null,
+    });
+  },
+
+  mirrorPose: () => {
+    const mirrored = mirrorPoseLR(get().poseData);
+    savePoseToStorage(mirrored);
+    set({
+      poseData: mirrored,
+      activePosePreset: 'custom',
+      poseMessage: 'Mirrored pose (L ↔ R)',
+      poseError: null,
+    });
+  },
+
+  resetSelectedBone: () => {
+    const state = get();
+    if (!state.selectedBoneId) return;
+    const boneId = state.selectedBoneId;
+    const nextPose: AvatarPoseData = {
+      ...state.poseData,
+      name: 'Custom Pose',
+      bones: {
+        ...state.poseData.bones,
+        [boneId]: { x: 0, y: 0, z: 0 },
+      },
+    };
+    savePoseToStorage(nextPose);
+    set({
+      poseData: nextPose,
+      activePosePreset: 'custom',
+      poseMessage: 'Reset selected bone',
+      poseError: null,
+    });
+  },
+
+  resetFullPose: () => {
+    const neutral = clonePoseData(POSE_PRESETS['idle-standing']);
+    savePoseToStorage(neutral);
+    set({
+      poseData: neutral,
+      activePosePreset: 'idle-standing',
+      poseLockEnabled: false,
+      poseMessage: 'Reset full pose',
+      poseError: null,
+    });
+  },
+
+  setPoseLockEnabled: (enabled) => set({ poseLockEnabled: enabled }),
+
+  setIdleSwayAmount: (amount) =>
+    set({ idleSwayAmount: Math.max(0, Math.min(1, amount)) }),
+
+  setShowGizmos: (show) => set({ showGizmos: show }),
+
+  exportPoseJson: () => {
+    const json = serializePoseToJson(get().poseData);
+    set({ poseMessage: 'Pose JSON exported', poseError: null });
+    return json;
+  },
+
+  importPoseFile: async (file) => {
+    set({ poseError: null, poseMessage: null });
+    try {
+      const text = await file.text();
+      const parsed = parsePoseJson(text);
+      savePoseToStorage(parsed);
+      set({
+        poseData: parsed,
+        activePosePreset: 'custom',
+        poseLockEnabled: true,
+        poseMessage: `Loaded pose "${parsed.name}"`,
+        poseError: null,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to load pose JSON.';
+      set({ poseError: message, poseMessage: null });
+    }
+  },
+
+  clearPoseNotice: () => set({ poseMessage: null, poseError: null }),
+
+  setEquipmentPanelOpen: (open) =>
+    set((state) => ({
+      equipmentPanelOpen: open,
+      ...(open
+        ? {
+            faceMapperOpen: false,
+            poseEditorOpen: false,
+            selectedBoneId: null,
+            cameraPreset: 'full-body' as CameraPresetId,
+            cameraPresetVersion: state.cameraPresetVersion + 1,
+          }
+        : {}),
+    })),
+
+  importResourcePackZip: async (file) => {
+    set({
+      isLoadingPack: true,
+      packLoadProgress: 5,
+      packError: null,
+      packMessage: null,
+    });
+    try {
+      const pack = await parseResourcePackZip(file, (pct) => {
+        set({ packLoadProgress: pct });
+      });
+      set({
+        activeResourcePack: pack,
+        equipment: createDefaultEquipmentConfig(),
+        isLoadingPack: false,
+        packLoadProgress: 100,
+        packMessage: `Loaded "${pack.name}" (${pack.items.length} items, ${pack.armorSets.length} armor, ${pack.blocks.length} blocks)`,
+        packError: null,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to load resource pack .zip.';
+      set({
+        isLoadingPack: false,
+        packLoadProgress: 0,
+        packError: message,
+        packMessage: null,
+      });
+    }
+  },
+
+  importStandaloneTexture: async (file, kind, targetSocket = 'rightHand') => {
+    set({ packError: null, packMessage: null });
+    try {
+      const parsed = await parseStandaloneTexturePng(file, kind);
+      const state = get();
+      const pack = state.activeResourcePack;
+
+      if (parsed.kind === 'armor') {
+        const nextPack: LoadedResourcePack = {
+          ...pack,
+          armorSets: [parsed.armorSet, ...pack.armorSets],
+        };
+        const nextArmor = { ...state.equipment.armor };
+        if (parsed.armorSet.layer1Rgba) {
+          nextArmor.helmet = { ...nextArmor.helmet, armorSetId: parsed.armorSet.id };
+          nextArmor.chestplate = { ...nextArmor.chestplate, armorSetId: parsed.armorSet.id };
+          nextArmor.boots = { ...nextArmor.boots, armorSetId: parsed.armorSet.id };
+        }
+        if (parsed.armorSet.layer2Rgba) {
+          nextArmor.leggings = { ...nextArmor.leggings, armorSetId: parsed.armorSet.id };
+        }
+        set({
+          activeResourcePack: nextPack,
+          equipment: { ...state.equipment, armor: nextArmor },
+          packMessage: `Imported armor "${parsed.armorSet.name}"`,
+          packError: null,
+        });
+      } else if (parsed.kind === 'block') {
+        const nextPack: LoadedResourcePack = {
+          ...pack,
+          blocks: [parsed.asset, ...pack.blocks],
+        };
+        set({
+          activeResourcePack: nextPack,
+          equipment: {
+            ...state.equipment,
+            worldProp: {
+              ...state.equipment.worldProp,
+              assetId: parsed.asset.id,
+              emissive: Boolean(parsed.asset.emissiveHint),
+              emissiveColor: inferEmissiveColor(parsed.asset.name),
+            },
+          },
+          packMessage: `Imported block "${parsed.asset.name}"`,
+          packError: null,
+        });
+      } else {
+        const nextPack: LoadedResourcePack = {
+          ...pack,
+          items: [parsed.asset, ...pack.items],
+        };
+        const clearLegacyHand = targetSocket === 'rightHand' && state.props.hand !== 'none';
+        const nextProps = clearLegacyHand ? { ...state.props, hand: 'none' as const } : state.props;
+        set({
+          activeResourcePack: nextPack,
+          props: nextProps,
+          equipment: {
+            ...state.equipment,
+            sockets: {
+              ...state.equipment.sockets,
+              [targetSocket]: {
+                ...state.equipment.sockets[targetSocket],
+                assetId: parsed.asset.id,
+              },
+            },
+          },
+          packMessage: `Imported 3D item "${parsed.asset.name}"`,
+          packError: null,
+        });
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to import PNG texture.';
+      set({ packError: message, packMessage: null });
+    }
+  },
+
+  resetToStarterPack: () => {
+    const starter = get().starterPack;
+    set({
+      activeResourcePack: starter,
+      equipment: createDefaultEquipmentConfig(),
+      packMessage: 'Restored BlockRig Starter Pack',
+      packError: null,
+    });
+  },
+
+  equipSocketAsset: (socket, assetId) =>
+    set((state) => {
+      const clearLegacyHand =
+        socket === 'rightHand' && assetId !== null && state.props.hand !== 'none';
+      return {
+        ...(clearLegacyHand
+          ? { props: { ...state.props, hand: 'none' as const } }
+          : {}),
+        equipment: {
+          ...state.equipment,
+          sockets: {
+            ...state.equipment.sockets,
+            [socket]: {
+              ...state.equipment.sockets[socket],
+              assetId,
+            },
+          },
+        },
+      };
+    }),
+
+  setSocketEnchanted: (socket, enchanted) =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        sockets: {
+          ...state.equipment.sockets,
+          [socket]: {
+            ...state.equipment.sockets[socket],
+            enchanted,
+          },
+        },
+      },
+    })),
+
+  updateSocketOffset: (socket, partial) =>
+    set((state) => {
+      const current = state.equipment.sockets[socket];
+      const nextOffset = clampOffsetTransform({ ...current.offset, ...partial });
+      return {
+        equipment: {
+          ...state.equipment,
+          sockets: {
+            ...state.equipment.sockets,
+            [socket]: {
+              ...current,
+              offset: nextOffset,
+            },
+          },
+        },
+      };
+    }),
+
+  resetSocketOffset: (socket) =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        sockets: {
+          ...state.equipment.sockets,
+          [socket]: {
+            ...state.equipment.sockets[socket],
+            offset: createDefaultSocketOffset(socket),
+          },
+        },
+      },
+    })),
+
+  equipArmorSlot: (slot, armorSetId) =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        armor: {
+          ...state.equipment.armor,
+          [slot]: {
+            ...state.equipment.armor[slot],
+            armorSetId,
+          },
+        },
+      },
+    })),
+
+  equipFullArmorSet: (armorSetId) =>
+    set((state) => {
+      const nextArmor = { ...state.equipment.armor };
+      for (const slot of ARMOR_SLOT_ORDER) {
+        nextArmor[slot] = {
+          ...nextArmor[slot],
+          armorSetId,
+        };
+      }
+      return {
+        equipment: {
+          ...state.equipment,
+          armor: nextArmor,
+        },
+      };
+    }),
+
+  setArmorSlotEnchanted: (slot, enchanted) =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        armor: {
+          ...state.equipment.armor,
+          [slot]: {
+            ...state.equipment.armor[slot],
+            enchanted,
+          },
+        },
+      },
+    })),
+
+  setAllArmorEnchanted: (enchanted) =>
+    set((state) => {
+      const nextArmor = { ...state.equipment.armor };
+      for (const slot of ARMOR_SLOT_ORDER) {
+        nextArmor[slot] = {
+          ...nextArmor[slot],
+          enchanted,
+        };
+      }
+      return {
+        equipment: {
+          ...state.equipment,
+          armor: nextArmor,
+        },
+      };
+    }),
+
+  equipWorldProp: (assetId) =>
+    set((state) => {
+      const pack = state.activeResourcePack;
+      const found =
+        assetId === null
+          ? null
+          : pack.blocks.find((b) => b.id === assetId) ??
+            pack.items.find((i) => i.id === assetId) ??
+            null;
+      return {
+        equipment: {
+          ...state.equipment,
+          worldProp: {
+            ...state.equipment.worldProp,
+            assetId,
+            emissive: found ? Boolean(found.emissiveHint) : false,
+            emissiveColor: found
+              ? inferEmissiveColor(found.name)
+              : state.equipment.worldProp.emissiveColor,
+          },
+        },
+      };
+    }),
+
+  setWorldPropEmissive: (emissive, color) =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        worldProp: {
+          ...state.equipment.worldProp,
+          emissive,
+          ...(color ? { emissiveColor: color } : {}),
+        },
+      },
+    })),
+
+  updateWorldPropOffset: (partial) =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        worldProp: {
+          ...state.equipment.worldProp,
+          offset: clampOffsetTransform({ ...state.equipment.worldProp.offset, ...partial }),
+        },
+      },
+    })),
+
+  resetWorldPropOffset: () =>
+    set((state) => ({
+      equipment: {
+        ...state.equipment,
+        worldProp: {
+          ...state.equipment.worldProp,
+          offset: createDefaultWorldPropOffset(),
+        },
+      },
+    })),
+
+  clearAllEquipment: () =>
+    set({
+      equipment: createDefaultEquipmentConfig(),
+      packMessage: 'Cleared all equipped gear',
+      packError: null,
+    }),
+
+  clearPackNotice: () => set({ packMessage: null, packError: null }),
+}));

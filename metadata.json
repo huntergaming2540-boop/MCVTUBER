@@ -1,0 +1,6 @@
+{
+  "name": "BlockRig Studio",
+  "description": "Minecraft-skin 3D VTuber Studio with true voxel-extruded outer layers, cinematic trailer-style PBR shading, and OBS-ready framing.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": []
+}
