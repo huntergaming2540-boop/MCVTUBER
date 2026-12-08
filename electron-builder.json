@@ -21,13 +21,16 @@
         "target": "portable",
         "arch": ["x64"]
       }
-    ],
-    "artifactName": "BlockRig-Studio-${version}-${arch}-${target}.${ext}"
+    ]
   },
   "nsis": {
+    "artifactName": "BlockRig-Studio-Setup-${version}-${arch}.${ext}",
     "oneClick": false,
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true
+  },
+  "portable": {
+    "artifactName": "BlockRig-Studio-Portable-${version}-${arch}.${ext}"
   }
 }
