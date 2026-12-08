@@ -1,0 +1,120 @@
+const { app, BrowserWindow, session } = require('electron');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const DIST_DIR = path.resolve(__dirname, '..', 'dist');
+const PREFERRED_PORT = 41731;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
+  '.webm': 'video/webm',
+};
+
+let staticServer = null;
+
+function startLocalDistServer() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      let pathname = decodeURIComponent(reqUrl.pathname);
+      if (pathname === '/') pathname = '/index.html';
+
+      const targetPath = path.resolve(DIST_DIR, '.' + pathname);
+      const isInsideDist =
+        targetPath === DIST_DIR || targetPath.startsWith(DIST_DIR + path.sep);
+
+      const finalPath =
+        isInsideDist && fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()
+          ? targetPath
+          : path.join(DIST_DIR, 'index.html');
+
+      const ext = path.extname(finalPath).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      });
+      fs.createReadStream(finalPath).pipe(res);
+    });
+
+    server.on('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        server.listen(0, '127.0.0.1', () => {
+          const addr = server.address();
+          resolve({ server, port: addr.port });
+        });
+      } else {
+        reject(err);
+      }
+    });
+
+    server.listen(PREFERRED_PORT, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port });
+    });
+  });
+}
+
+async function createMainWindow() {
+  const { server, port } = await startLocalDistServer();
+  staticServer = server;
+  const appOrigin = `http://127.0.0.1:${port}`;
+
+  // Allow webcam & microphone for real-time MediaPipe tracking & lip-sync on our local app origin
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const url = webContents.getURL();
+    if (url.startsWith(appOrigin) && (permission === 'media' || permission === 'fullscreen')) {
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 680,
+    title: 'BlockRig Studio',
+    backgroundColor: '#0d0f14',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  await win.loadURL(appOrigin);
+}
+
+app.whenReady().then(() => {
+  void createMainWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createMainWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (staticServer) {
+    staticServer.close();
+    staticServer = null;
+  }
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
