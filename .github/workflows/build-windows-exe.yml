@@ -30,10 +30,10 @@ jobs:
           node-version: '22'
 
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Electron desktop packager
-        run: npm install -D --no-audit --no-fund electron electron-builder
+        run: npm install -D --legacy-peer-deps --no-audit --no-fund electron electron-builder
 
       - name: Build web bundle
         env:
