@@ -20,7 +20,7 @@
         "arch": ["x64"]
       }
     ],
-    "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+    "artifactName": "BlockRig-Studio-${version}-${arch}-${target}.${ext}"
   },
   "nsis": {
     "oneClick": false,

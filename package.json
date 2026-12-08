@@ -1,5 +1,7 @@
 {
-  "name": "react-example",
+  "name": "blockrig-studio",
+  "description": "Minecraft-Skin 3D VTuber Studio",
+  "author": "BlockRig Studio",
   "private": true,
   "version": "1.0.0",
   "type": "module",
