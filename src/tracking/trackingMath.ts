@@ -12,17 +12,21 @@ export interface HeadPose {
 
 export type AudioLipSyncMode = 'hybrid' | 'audio-only' | 'off';
 
+export type TrackingMode = 'head-only' | 'full-body';
+
 export interface TrackingSettings {
+  trackingMode: TrackingMode; // 'head-only' (FaceLandmarker) vs 'full-body' (Face + PoseLandmarker arms & body)
   smoothing: number; // 0..1 One-Euro smoothing
   headSensitivity: number; // 0.4..1.8 multiplier for pitch/yaw/roll
-  bodyFollowStrength: number; // 0..1 torso/shoulder follow-through multiplier
+  bodyFollowStrength: number; // 0..1 torso/shoulder follow-through multiplier (Head Only) or arm/body gain (Full Body)
   blinkSensitivity: number; // 0.6..2.0 multiplier for ARKit blink response
   mouthGain: number; // 0.5..2.0 multiplier for jawOpen & audio lip-sync
-  mirrorCamera: boolean; // Mirror yaw/roll/gaze/L-R blinks like a studio mirror
+  mirrorCamera: boolean; // Mirror yaw/roll/gaze/L-R blinks & L-R arms like a studio mirror
   audioLipSyncMode: AudioLipSyncMode;
 }
 
 export const DEFAULT_TRACKING_SETTINGS: TrackingSettings = {
+  trackingMode: 'head-only',
   smoothing: 0.42,
   headSensitivity: 1.05,
   bodyFollowStrength: 0.65,
@@ -100,8 +104,9 @@ export function applyCalibrationAndSensitivity(
   const mirrorSign = settings.mirrorCamera ? -1 : 1;
   const sens = clamp(settings.headSensitivity, 0.3, 2.0);
 
-  // Negate raw pitch so nodding down tilts avatar head down (+X rotation in Three.js)
-  const deltaPitch = -(rawPose.pitch - neutralOffset.pitch) * sens;
+  // MediaPipe extractHeadEulerFromMatrix4 already uses +pitch = look down (-m12),
+  // matching Three.js +X rotation (head tilts down) and -X rotation (head tilts up).
+  const deltaPitch = (rawPose.pitch - neutralOffset.pitch) * sens;
   const deltaYaw = (rawPose.yaw - neutralOffset.yaw) * sens * mirrorSign;
   const deltaRoll = (rawPose.roll - neutralOffset.roll) * sens * mirrorSign;
 

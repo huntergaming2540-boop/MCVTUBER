@@ -9,10 +9,12 @@ import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CAMERA_PRESETS } from './lightingPresets';
 import type { FaceBlendshapes } from './faceRigMath';
+import type { BodyTrackPose } from '../tracking/bodyTrackingMath';
 import type { HeadPose } from '../tracking/trackingMath';
 import { MinecraftAvatarRig } from './minecraftRig';
 import type { AvatarPoseData, BoneEulerDeg, PoseBoneId } from './poseMath';
 import type { EquipmentConfig, LoadedResourcePack } from './resourcePackTypes';
+import { StudioParticleSystem } from './studioParticles';
 import type {
   AvatarPropsConfig,
   BackgroundMode,
@@ -23,6 +25,7 @@ import type {
   ModelType,
   OuterLayerVisibility,
   ParsedSkin,
+  ParticleEffectMode,
   RigMetrics,
 } from './types';
 
@@ -170,6 +173,7 @@ export class StudioSceneController {
   private transformControls: TransformControls;
   private transformGizmoHelper: THREE.Object3D;
   private rig: MinecraftAvatarRig;
+  private particles: StudioParticleSystem;
 
   // Lights
   private keyLight: THREE.DirectionalLight;
@@ -397,6 +401,10 @@ export class StudioSceneController {
     this.rig = new MinecraftAvatarRig(initialLighting);
     this.scene.add(this.rig.root);
 
+    // --- Cinematic Ambient Sparks & Confetti Particle System ---
+    this.particles = new StudioParticleSystem(initialLighting.presetId);
+    this.scene.add(this.particles.group);
+
     // --- Interactive TransformControls FK Rotation Gizmo (Three.js r169+ getHelper() API) ---
     this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
     this.transformControls.setMode('rotate');
@@ -520,8 +528,12 @@ export class StudioSceneController {
     this.rig.setAutoBlink(enabled);
   }
 
-  setTrackingPose(pose: HeadPose | null, bodyFollowStrength?: number): void {
-    this.rig.setTrackingPose(pose, bodyFollowStrength);
+  setTrackingPose(
+    pose: HeadPose | null,
+    bodyFollowStrength?: number,
+    bodyPose?: BodyTrackPose | null,
+  ): void {
+    this.rig.setTrackingPose(pose, bodyFollowStrength, bodyPose);
   }
 
   setProps(props: AvatarPropsConfig): void {
@@ -645,6 +657,21 @@ export class StudioSceneController {
       this.bloomPass.strength = config.bloomStrength;
     }
     this.rig.updateLighting(config);
+    this.particles.setLightingPreset(config.presetId);
+  }
+
+  setParticleEffect(mode: ParticleEffectMode, intensity: number): void {
+    this.particles.setEffect(mode, intensity);
+    if (this.started && !this.disposed) {
+      this.renderCurrentFrame();
+    }
+  }
+
+  triggerParticleBurst(): void {
+    this.particles.triggerBurst();
+    if (this.started && !this.disposed) {
+      this.renderCurrentFrame();
+    }
   }
 
   setBackground(mode: BackgroundMode, customColor: string, streamMode: boolean): void {
@@ -652,33 +679,43 @@ export class StudioSceneController {
     this.customBgColor = customColor;
     this.streamMode = streamMode;
 
+    const isTransparent = streamMode || mode === 'transparent';
     const showStage = mode === 'studio' && !streamMode;
     this.studioStageGroup.visible = showStage;
     this.syncGizmoVisibility();
 
-    if (mode === 'transparent') {
+    if (isTransparent) {
       this.scene.background = null;
       this.scene.fog = null;
       this.renderer.setClearColor(0x000000, 0);
+      this.renderer.domElement.style.background = 'transparent';
     } else if (mode === 'chroma-green') {
       this._tmpColor.set('#00ff00');
       this.scene.background = this._tmpColor.clone();
       this.scene.fog = null;
       this.renderer.setClearColor(0x00ff00, 1);
+      this.renderer.domElement.style.background = '';
     } else if (mode === 'chroma-blue') {
       this._tmpColor.set('#0047bb');
       this.scene.background = this._tmpColor.clone();
       this.scene.fog = null;
       this.renderer.setClearColor(0x0047bb, 1);
+      this.renderer.domElement.style.background = '';
     } else if (mode === 'custom') {
       this._tmpColor.set(customColor);
       this.scene.background = this._tmpColor.clone();
       this.scene.fog = null;
       this.renderer.setClearColor(this._tmpColor, 1);
+      this.renderer.domElement.style.background = '';
     } else {
       this.scene.background = this.studioBackdropTexture;
       this.scene.fog = new THREE.FogExp2(STUDIO_BG_HEX, 0.042);
       this.renderer.setClearColor(STUDIO_BG_HEX, 1);
+      this.renderer.domElement.style.background = '';
+    }
+
+    if (this.started && !this.disposed) {
+      this.renderCurrentFrame();
     }
   }
 
@@ -698,14 +735,18 @@ export class StudioSceneController {
   }
 
   private renderCurrentFrame(): void {
+    const isTransparent = this.streamMode || this.backgroundMode === 'transparent';
     const useComposer =
       !this.isSoftwareGl &&
       this.composer !== null &&
-      this.backgroundMode !== 'transparent';
+      !isTransparent;
 
     if (useComposer && this.composer) {
       this.composer.render();
     } else {
+      if (isTransparent) {
+        this.renderer.setClearColor(0x000000, 0);
+      }
       this.renderer.render(this.scene, this.camera);
     }
   }
@@ -791,6 +832,7 @@ export class StudioSceneController {
 
     this.controls.update();
     this.rig.update(dt);
+    this.particles.update(dt);
     this.renderCurrentFrame();
 
     if (this.isSoftwareGl) {
@@ -809,6 +851,7 @@ export class StudioSceneController {
     this.transformControls.dispose();
     this.controls.dispose();
     this.rig.dispose();
+    this.particles.dispose();
 
     this.floorMesh.geometry.dispose();
     (this.floorMesh.material as THREE.Material).dispose();

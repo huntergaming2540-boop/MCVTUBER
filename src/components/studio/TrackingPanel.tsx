@@ -4,12 +4,17 @@ import {
   Camera,
   CameraOff,
   Crosshair,
+  LockOpen,
   Mic,
   MicOff,
+  PersonStanding,
   RotateCcw,
+  Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { createZeroTorsoEuler } from '../../tracking/calibrationMath';
 import {
   studioTrackingController,
   type TrackingTelemetry,
@@ -17,7 +22,9 @@ import {
 import {
   createZeroHeadPose,
   type AudioLipSyncMode,
+  type TrackingMode,
 } from '../../tracking/trackingMath';
+import { CalibrationWizard } from './CalibrationWizard';
 
 const LIP_SYNC_MODES: { id: AudioLipSyncMode; label: string }[] = [
   { id: 'hybrid', label: 'Hybrid' },
@@ -25,23 +32,48 @@ const LIP_SYNC_MODES: { id: AudioLipSyncMode; label: string }[] = [
   { id: 'off', label: 'Visual' },
 ];
 
+const TRACKING_MODES: {
+  id: TrackingMode;
+  label: string;
+  caption: string;
+  ariaLabel: string;
+}[] = [
+  {
+    id: 'head-only',
+    label: 'Head Only',
+    caption: 'Face & Head',
+    ariaLabel: 'Head Only live tracking mode',
+  },
+  {
+    id: 'full-body',
+    label: 'Full Body',
+    caption: 'Head, Body & Hands',
+    ariaLabel: 'Full Body and Hands live tracking mode',
+  },
+];
+
 const INITIAL_TELEMETRY: TrackingTelemetry = {
   faceDetected: false,
+  bodyDetected: false,
+  bodyLoading: false,
   fps: 0,
   audioLevel: 0,
   pose: createZeroHeadPose(),
+  torso: createZeroTorsoEuler(),
 };
 
 export function TrackingPanel() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [telemetry, setTelemetry] = useState<TrackingTelemetry>(INITIAL_TELEMETRY);
   const [showPreview, setShowPreview] = useState(true);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const webcamStatus = useStudioStore((s) => s.webcamStatus);
   const micStatus = useStudioStore((s) => s.micStatus);
   const trackingError = useStudioStore((s) => s.trackingError);
   const trackingSettings = useStudioStore((s) => s.trackingSettings);
   const calibratedAt = useStudioStore((s) => s.calibratedAt);
+  const poseLockEnabled = useStudioStore((s) => s.poseLockEnabled);
 
   const startWebcamTracking = useStudioStore((s) => s.startWebcamTracking);
   const stopWebcamTracking = useStudioStore((s) => s.stopWebcamTracking);
@@ -52,6 +84,7 @@ export function TrackingPanel() {
   const updateTrackingSetting = useStudioStore((s) => s.updateTrackingSetting);
   const resetTrackingSettings = useStudioStore((s) => s.resetTrackingSettings);
   const clearTrackingError = useStudioStore((s) => s.clearTrackingError);
+  const setPoseLockEnabled = useStudioStore((s) => s.setPoseLockEnabled);
 
   useEffect(() => {
     const unsub = studioTrackingController.subscribeTelemetry((t) => {
@@ -75,8 +108,25 @@ export function TrackingPanel() {
   const isWebcamLoading = webcamStatus === 'loading';
   const isMicActive = micStatus === 'active';
   const isMicLoading = micStatus === 'loading';
+  const isFullBodyMode = trackingSettings.trackingMode === 'full-body';
 
   const toDeg = (rad: number) => Math.round((rad * 180) / Math.PI);
+
+  const webcamStatusLabel = isWebcamActive
+    ? isFullBodyMode
+      ? telemetry.bodyLoading
+        ? 'Loading Body AI…'
+        : telemetry.bodyDetected
+          ? `Full · ${telemetry.fps} fps`
+          : telemetry.faceDetected
+            ? `Head · ${telemetry.fps} fps`
+            : 'Searching…'
+      : telemetry.faceDetected
+        ? `Locked · ${telemetry.fps} fps`
+        : 'Searching face…'
+    : isFullBodyMode
+      ? 'Face + Body AI'
+      : 'ARKit 52';
 
   return (
     <div
@@ -102,18 +152,95 @@ export function TrackingPanel() {
         </div>
       )}
 
-      {/* Webcam MediaPipe Face Tracking */}
+      {/* Tracking Mode Switcher: Head Only vs Full Body & Hands */}
       <section>
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs font-medium text-slate-300">
-            Webcam Face Tracking
+            Tracking Mode
           </span>
           <span className="text-[11px] text-slate-400">
-            {isWebcamActive
-              ? telemetry.faceDetected
-                ? `Locked · ${telemetry.fps} fps`
-                : 'Searching face…'
-              : 'ARKit 52'}
+            {isFullBodyMode ? 'Head + Body + Hands' : 'Face & Head'}
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Live tracking mode"
+          className="grid grid-cols-2 gap-1.5"
+        >
+          {TRACKING_MODES.map((mode) => {
+            const active = trackingSettings.trackingMode === mode.id;
+            const Icon = mode.id === 'head-only' ? User : PersonStanding;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                data-testid={`tracking-mode-${mode.id}`}
+                onClick={() => updateTrackingSetting('trackingMode', mode.id)}
+                aria-pressed={active}
+                aria-label={mode.ariaLabel}
+                className={`flex flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                  active
+                    ? 'border-amber-400/55 bg-amber-500/14 text-amber-100'
+                    : 'border-white/[0.08] bg-[#141822] text-slate-300 hover:border-white/[0.16] hover:bg-[#1a1f2c]'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      active ? 'text-amber-300' : 'text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {mode.label}
+                </span>
+                <span
+                  className={`text-[10px] leading-tight ${
+                    active ? 'text-amber-200/80' : 'text-slate-400'
+                  }`}
+                >
+                  {mode.caption}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Pose-Lock Compatibility Notice when Full Body mode is selected */}
+        {isFullBodyMode && poseLockEnabled && (
+          <div
+            data-testid="full-body-poselock-notice"
+            className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-100"
+          >
+            <span className="leading-snug text-amber-200/90">
+              Pose-Lock is holding your arms &amp; torso.
+            </span>
+            <button
+              type="button"
+              onClick={() => setPoseLockEnabled(false)}
+              className="flex shrink-0 items-center gap-1 rounded-md border border-amber-400/45 bg-amber-500/20 px-2 py-1 text-[11px] font-medium text-amber-100 whitespace-nowrap hover:bg-amber-500/30 focus-visible:outline-2 focus-visible:outline-amber-400"
+            >
+              <LockOpen className="h-3 w-3" aria-hidden="true" />
+              Unlock Pose
+            </button>
+          </div>
+        )}
+      </section>
+
+      <div className="h-px bg-white/[0.07]" />
+
+      {/* Webcam MediaPipe Tracking */}
+      <section>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium whitespace-nowrap text-slate-300">
+            Webcam Tracking
+          </span>
+          <span
+            className={`text-[11px] whitespace-nowrap text-slate-400 ${
+              isWebcamActive ? 'font-mono tabular-nums' : ''
+            }`}
+          >
+            {webcamStatusLabel}
           </span>
         </div>
 
@@ -141,7 +268,11 @@ export function TrackingPanel() {
           ) : (
             <>
               <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-              {isWebcamLoading ? 'Loading MediaPipe…' : 'Start Webcam Tracking'}
+              {isWebcamLoading
+                ? 'Loading MediaPipe…'
+                : isFullBodyMode
+                  ? 'Start Full-Body Tracking'
+                  : 'Start Webcam Tracking'}
             </>
           )}
         </button>
@@ -175,31 +306,72 @@ export function TrackingPanel() {
                 {showPreview ? 'Hide preview' : 'Show preview'}
               </button>
             </div>
+            {isFullBodyMode && (
+              <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                <span>Upper Body &amp; Arms</span>
+                <span
+                  className={
+                    telemetry.bodyDetected
+                      ? 'font-medium text-emerald-300'
+                      : 'text-slate-400'
+                  }
+                >
+                  {telemetry.bodyLoading
+                    ? 'Loading Pose AI…'
+                    : telemetry.bodyDetected
+                      ? 'Tracking'
+                      : 'Show shoulders & arms'}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Neutral Head Pose Calibration */}
+        {/* Neutral Head & Torso Pose Calibration + Wizard */}
         <div className="mt-2 flex items-center gap-1.5">
           <button
             type="button"
-            onClick={calibrateTrackingCenter}
-            disabled={!isWebcamActive}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-md border border-white/[0.08] bg-[#181c26] px-2.5 py-1.5 text-xs font-medium text-slate-200 whitespace-nowrap transition-colors hover:border-amber-400/45 hover:bg-[#1e2330] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-amber-400"
+            data-testid="open-calibration-wizard"
+            aria-expanded={wizardOpen}
+            onClick={() => setWizardOpen((open) => !open)}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
+              wizardOpen
+                ? 'border-white/[0.18] bg-[#202636] text-amber-200'
+                : 'border-white/[0.08] bg-[#181c26] text-slate-200 hover:border-amber-400/45 hover:bg-[#1e2330]'
+            }`}
           >
-            <Crosshair className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-            Calibrate Center
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            Calibration Wizard
           </button>
+          {isWebcamActive && (
+            <button
+              type="button"
+              onClick={calibrateTrackingCenter}
+              title="Instant neutral zero without countdown"
+              className="flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#181c26] px-2 py-1.5 text-xs font-medium text-slate-300 whitespace-nowrap hover:border-amber-400/45 hover:text-white focus-visible:outline-2 focus-visible:outline-amber-400"
+            >
+              <Crosshair className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Zero
+            </button>
+          )}
           {calibratedAt !== null && (
             <button
               type="button"
               onClick={resetTrackingCalibration}
-              title="Reset neutral head calibration"
-              className="rounded-md border border-white/[0.08] bg-[#181c26] px-2.5 py-1.5 text-xs text-slate-400 hover:text-slate-200 focus-visible:outline-2 focus-visible:outline-amber-400"
+              title="Reset neutral head and body calibration"
+              className="rounded-md border border-white/[0.08] bg-[#181c26] px-2 py-1.5 text-xs text-slate-400 hover:text-slate-200 focus-visible:outline-2 focus-visible:outline-amber-400"
             >
               Reset
             </button>
           )}
         </div>
+
+        {wizardOpen && (
+          <CalibrationWizard
+            telemetry={telemetry}
+            onClose={() => setWizardOpen(false)}
+          />
+        )}
       </section>
 
       <div className="h-px bg-white/[0.07]" />
@@ -361,7 +533,7 @@ export function TrackingPanel() {
         <div>
           <div className="mb-1 flex items-center justify-between">
             <label htmlFor="track-body-follow" className="text-xs text-slate-300">
-              Upper-Body Follow
+              {isFullBodyMode ? 'Torso Lean Scale' : 'Upper-Body Follow'}
             </label>
             <span className="font-mono text-[11px] tabular-nums text-slate-400">
               {Math.round(trackingSettings.bodyFollowStrength * 100)}%

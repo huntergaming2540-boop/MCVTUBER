@@ -1,8 +1,22 @@
-import { Camera, ChevronRight, RotateCcw, Square, Video } from 'lucide-react';
+import {
+  Camera,
+  ChevronRight,
+  PartyPopper,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Video,
+} from 'lucide-react';
 import { LIGHTING_PRESETS } from '../../engine/lightingPresets';
-import type { BackgroundMode } from '../../engine/types';
+import type { BackgroundMode, ParticleEffectMode } from '../../engine/types';
 import { useStudioStore } from '../../store/useStudioStore';
 import { TrackingPanel } from './TrackingPanel';
+
+const PARTICLE_OPTIONS: { id: ParticleEffectMode; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'sparks', label: 'Sparks' },
+  { id: 'confetti', label: 'Confetti' },
+];
 
 const BACKGROUND_OPTIONS: {
   id: BackgroundMode;
@@ -18,6 +32,8 @@ const BACKGROUND_OPTIONS: {
 
 export function RightDock() {
   const lighting = useStudioStore((s) => s.lighting);
+  const particleEffect = useStudioStore((s) => s.particleEffect);
+  const particleIntensity = useStudioStore((s) => s.particleIntensity);
   const backgroundMode = useStudioStore((s) => s.backgroundMode);
   const customBgColor = useStudioStore((s) => s.customBgColor);
   const rightDockOpen = useStudioStore((s) => s.rightDockOpen);
@@ -28,6 +44,9 @@ export function RightDock() {
 
   const applyLightingPreset = useStudioStore((s) => s.applyLightingPreset);
   const updateLightingField = useStudioStore((s) => s.updateLightingField);
+  const setParticleEffect = useStudioStore((s) => s.setParticleEffect);
+  const setParticleIntensity = useStudioStore((s) => s.setParticleIntensity);
+  const triggerParticleBurst = useStudioStore((s) => s.triggerParticleBurst);
   const setBackgroundMode = useStudioStore((s) => s.setBackgroundMode);
   const setCustomBgColor = useStudioStore((s) => s.setCustomBgColor);
   const setRightDockOpen = useStudioStore((s) => s.setRightDockOpen);
@@ -292,6 +311,83 @@ export function RightDock() {
               className="studio-slider"
             />
           </div>
+        </section>
+
+        <div className="h-px bg-white/[0.07]" />
+
+        {/* Ambient 3D Particle Effects (Sparks & Confetti) */}
+        <section>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+              <Sparkles className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Particle Effects
+            </span>
+            {particleEffect === 'confetti' && (
+              <button
+                type="button"
+                data-testid="particle-confetti-burst"
+                onClick={triggerParticleBurst}
+                className="flex items-center gap-1 text-[11px] font-medium text-amber-300 hover:text-amber-200 focus-visible:outline-2 focus-visible:outline-amber-400"
+              >
+                <PartyPopper className="h-3 w-3" aria-hidden="true" />
+                Burst
+              </button>
+            )}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Ambient particle effects"
+            className="grid grid-cols-3 gap-1 rounded-lg bg-[#0e1017] p-1"
+          >
+            {PARTICLE_OPTIONS.map((opt) => {
+              const active = particleEffect === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`particle-mode-${opt.id}`}
+                  onClick={() => setParticleEffect(opt.id)}
+                  aria-pressed={active}
+                  className={`rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                    active
+                      ? opt.id === 'off'
+                        ? 'bg-[#252b3b] text-slate-100'
+                        : 'bg-amber-500/20 text-amber-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {particleEffect !== 'off' && (
+            <div className="mt-2.5">
+              <div className="mb-1 flex items-center justify-between">
+                <label
+                  htmlFor="particle-density-slider"
+                  className="text-xs text-slate-300"
+                >
+                  Particle Density
+                </label>
+                <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                  {Math.round(particleIntensity * 100)}%
+                </span>
+              </div>
+              <input
+                id="particle-density-slider"
+                type="range"
+                min={0.25}
+                max={1}
+                step={0.05}
+                value={particleIntensity}
+                onChange={(e) => setParticleIntensity(parseFloat(e.target.value))}
+                className="studio-slider"
+              />
+            </div>
+          )}
         </section>
 
         <div className="h-px bg-white/[0.07]" />

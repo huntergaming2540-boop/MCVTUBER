@@ -111,6 +111,8 @@ export type BackgroundMode =
   | 'chroma-blue'
   | 'custom';
 
+export type ParticleEffectMode = 'off' | 'sparks' | 'confetti';
+
 export type CameraPresetId = 'bust' | 'half-body' | 'full-body';
 
 export type EmoteId = 'none' | 'wave' | 'jump' | 'nod' | 'cheer';

@@ -19,6 +19,23 @@
   }
 }
 
+/* 100% Transparent OBS / Streamer Overlay Mode (zero backdrop behind character) */
+html.stream-transparent,
+html.stream-transparent body,
+html.stream-transparent #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Electron frameless desktop window drag regions */
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 /* Precision Studio Range Sliders */
 input[type="range"].studio-slider {
   -webkit-appearance: none;

@@ -1,9 +1,18 @@
-import type { FaceLandmarker } from '@mediapipe/tasks-vision';
+import type { FaceLandmarker, PoseLandmarker } from '@mediapipe/tasks-vision';
 import {
   createNeutralBlendshapes,
   type FaceBlendshapes,
 } from '../engine/faceRigMath';
 import { AudioLipSyncEngine } from './audioLipSync';
+import {
+  createNeutralBodyPose,
+  extractBodyPoseFromWorldLandmarks,
+  type BodyTrackPose,
+} from './bodyTrackingMath';
+import {
+  createZeroTorsoEuler,
+  type TorsoEuler,
+} from './calibrationMath';
 import { OneEuroFilterBank } from './oneEuroFilter';
 import {
   DEFAULT_TRACKING_SETTINGS,
@@ -20,6 +29,8 @@ const MEDIAPIPE_WASM_ROOT =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
 const FACE_LANDMARKER_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const POSE_LANDMARKER_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
 const BENIGN_MEDIAPIPE_STDERR_PATTERNS = [
   /^\s*INFO:\s/i,
@@ -75,8 +86,10 @@ export type TrackerStatus = 'idle' | 'loading' | 'active' | 'error';
 
 export interface LiveTrackingFrame {
   pose: HeadPose | null;
+  bodyPose: BodyTrackPose | null;
   blendshapes: FaceBlendshapes;
   faceDetected: boolean;
+  bodyDetected: boolean;
   audioLevel: number;
   webcamActive: boolean;
   micActive: boolean;
@@ -84,9 +97,19 @@ export interface LiveTrackingFrame {
 
 export interface TrackingTelemetry {
   faceDetected: boolean;
+  bodyDetected: boolean;
+  bodyLoading: boolean;
   fps: number;
   audioLevel: number;
   pose: HeadPose;
+  torso: TorsoEuler;
+}
+
+export interface RawCalibrationSample {
+  faceDetected: boolean;
+  bodyDetected: boolean;
+  head: HeadPose;
+  torso: TorsoEuler;
 }
 
 type FilterChannel =
@@ -103,20 +126,36 @@ type FilterChannel =
   | 'browOuterUpLeft'
   | 'browOuterUpRight'
   | 'jawOpen'
-  | 'mouthSmile';
+  | 'mouthSmile'
+  | 'torsoPitch'
+  | 'torsoYaw'
+  | 'torsoRoll'
+  | 'rArmX'
+  | 'rArmY'
+  | 'rArmZ'
+  | 'rElbow'
+  | 'lArmX'
+  | 'lArmY'
+  | 'lArmZ'
+  | 'lElbow';
 
 type FrameListener = (frame: LiveTrackingFrame) => void;
 type TelemetryListener = (telemetry: TrackingTelemetry) => void;
 
 /**
- * Real-time MediaPipe FaceLandmarker + Web Audio Lip-Sync Controller.
+ * Real-time MediaPipe FaceLandmarker + PoseLandmarker (Upper Body & Arms) + Web Audio Lip-Sync Controller.
  *
- * Streams filtered 60fps head pose + ARKit blendshapes directly to the 3D rig
- * via `subscribeFrame` (zero React re-renders per frame) while publishing
- * throttled (~12Hz) UI telemetry for the Live Tracking studio panel.
+ * Supports two live modes:
+ * - `head-only`: Lightweight ARKit 52 facial expressions + 3-axis head pose
+ * - `full-body`: Adds MediaPipe PoseLandmarker for real-time torso lean/twist & 2-bone arm/elbow tracking
+ *
+ * Streams filtered 60fps poses directly to the 3D rig via `subscribeFrame` (zero React re-renders per frame).
  */
 export class LiveTrackingController {
   private landmarker: FaceLandmarker | null = null;
+  private poseLandmarker: PoseLandmarker | null = null;
+  private poseInitPromise: Promise<void> | null = null;
+  private visionFileset: unknown = null;
   private webcamStream: MediaStream | null = null;
   private videoEl: HTMLVideoElement | null = null;
   private audioEngine = new AudioLipSyncEngine();
@@ -124,12 +163,17 @@ export class LiveTrackingController {
 
   private settings: TrackingSettings = { ...DEFAULT_TRACKING_SETTINGS };
   private neutralOffset: HeadPose = createZeroHeadPose();
+  private neutralTorso = { pitch: 0, yaw: 0, roll: 0 };
   private lastRawPose: HeadPose = createZeroHeadPose();
+  private lastRawTorso = { pitch: 0, yaw: 0, roll: 0 };
   private currentPose: HeadPose = createZeroHeadPose();
+  private currentBodyPose: BodyTrackPose = createNeutralBodyPose();
   private currentBlendshapes: FaceBlendshapes = createNeutralBlendshapes();
 
   private webcamActive = false;
   private faceDetected = false;
+  private bodyDetected = false;
+  private bodyLoading = false;
   private rafId = 0;
   private lastVideoTime = -1;
   private lastLoopMs = 0;
@@ -175,21 +219,124 @@ export class LiveTrackingController {
 
   updateSettings(next: TrackingSettings): void {
     const smoothingChanged = next.smoothing !== this.settings.smoothing;
+    const modeChanged = next.trackingMode !== this.settings.trackingMode;
     this.settings = { ...next };
     if (smoothingChanged) {
       this.filterBank.setSmoothing(next.smoothing);
     }
+    if (modeChanged) {
+      if (next.trackingMode === 'head-only') {
+        this.bodyDetected = false;
+        this.currentBodyPose = createNeutralBodyPose();
+        this.emitFrame(0);
+        this.emitTelemetry(0);
+      } else if (this.webcamActive) {
+        void this.ensurePoseLandmarkerLoaded();
+      }
+    }
   }
 
-  /** Captures the user's current neutral head angle as the zero center pose. */
-  calibrateNeutral(): void {
-    this.neutralOffset = { ...this.lastRawPose };
+  /** Returns the latest raw uncalibrated head & torso angles for multi-frame calibration averaging. */
+  getRawCalibrationSample(): RawCalibrationSample {
+    return {
+      faceDetected: this.faceDetected,
+      bodyDetected: this.bodyDetected,
+      head: { ...this.lastRawPose },
+      torso: { ...this.lastRawTorso },
+    };
+  }
+
+  /** Applies averaged neutral offsets from the Calibration Wizard and smoothly re-zeros filters. */
+  applyNeutralCalibration(headOffset: HeadPose, torsoOffset?: TorsoEuler | null): void {
+    this.neutralOffset = { ...headOffset };
+    if (torsoOffset) {
+      this.neutralTorso = { ...torsoOffset };
+    }
     this.filterBank.reset();
+    this.currentPose = createZeroHeadPose();
+    this.currentBodyPose = {
+      ...this.currentBodyPose,
+      torsoPitch: 0,
+      torsoYaw: 0,
+      torsoRoll: 0,
+    };
+    this.emitFrame(0);
+    this.emitTelemetry(0);
+  }
+
+  /** Captures the user's current neutral head & upper-body posture as zero center immediately. */
+  calibrateNeutral(): void {
+    this.applyNeutralCalibration(
+      this.lastRawPose,
+      this.settings.trackingMode === 'full-body' && this.bodyDetected
+        ? this.lastRawTorso
+        : null,
+    );
   }
 
   resetCalibration(): void {
     this.neutralOffset = createZeroHeadPose();
+    this.neutralTorso = createZeroTorsoEuler();
     this.filterBank.reset();
+    this.emitFrame(0);
+    this.emitTelemetry(0);
+  }
+
+  private async ensurePoseLandmarkerLoaded(): Promise<void> {
+    if (this.poseLandmarker) return;
+    if (this.poseInitPromise) {
+      await this.poseInitPromise;
+      return;
+    }
+
+    this.bodyLoading = true;
+    this.emitTelemetry(0);
+
+    this.poseInitPromise = (async () => {
+      const releaseFilter = acquireMediaPipeStderrFilter();
+      try {
+        const vision = await import('@mediapipe/tasks-vision');
+        const fileset =
+          (this.visionFileset as Awaited<
+            ReturnType<typeof vision.FilesetResolver.forVisionTasks>
+          > | null) ??
+          (await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_ROOT));
+        this.visionFileset = fileset;
+
+        try {
+          this.poseLandmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath: POSE_LANDMARKER_MODEL_URL,
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.45,
+            minPosePresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45,
+          });
+        } catch {
+          this.poseLandmarker = await vision.PoseLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath: POSE_LANDMARKER_MODEL_URL,
+              delegate: 'CPU',
+            },
+            runningMode: 'VIDEO',
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.45,
+            minPosePresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45,
+          });
+        }
+      } finally {
+        releaseFilter();
+        this.bodyLoading = false;
+        this.poseInitPromise = null;
+        this.emitTelemetry(0);
+      }
+    })();
+
+    await this.poseInitPromise;
   }
 
   isWebcamActive(): boolean {
@@ -235,7 +382,12 @@ export class LiveTrackingController {
         const releaseFilter = acquireMediaPipeStderrFilter();
         try {
           const vision = await import('@mediapipe/tasks-vision');
-          const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_ROOT);
+          const fileset =
+            (this.visionFileset as Awaited<
+              ReturnType<typeof vision.FilesetResolver.forVisionTasks>
+            > | null) ??
+            (await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_ROOT));
+          this.visionFileset = fileset;
           try {
             this.landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
               baseOptions: {
@@ -262,6 +414,11 @@ export class LiveTrackingController {
         } finally {
           releaseFilter();
         }
+      }
+
+      // 2b. If Full Body & Arms mode is selected, also initialize PoseLandmarker now
+      if (this.settings.trackingMode === 'full-body') {
+        await this.ensurePoseLandmarkerLoaded();
       }
 
       // 3. Create offscreen driving video element
@@ -300,6 +457,7 @@ export class LiveTrackingController {
   stopWebcam(): void {
     this.webcamActive = false;
     this.faceDetected = false;
+    this.bodyDetected = false;
     this.measuredFps = 0;
 
     if (this.videoEl) {
@@ -318,6 +476,7 @@ export class LiveTrackingController {
     }
 
     this.currentPose = createZeroHeadPose();
+    this.currentBodyPose = createNeutralBodyPose();
     if (!this.audioEngine.isActive()) {
       this.stopLoop();
       this.currentBlendshapes = createNeutralBlendshapes();
@@ -451,6 +610,67 @@ export class LiveTrackingController {
             mouthSmile: this.filterBank.filter('mouthSmile', mapped.mouthSmile, tsSec),
           };
         }
+
+        // Full-Body & Arms Live Tracking via MediaPipe PoseLandmarker (only when mode === 'full-body')
+        if (this.settings.trackingMode === 'full-body' && this.poseLandmarker) {
+          const releasePoseFilter = acquireMediaPipeStderrFilter();
+          let poseResult;
+          try {
+            poseResult = this.poseLandmarker.detectForVideo(this.videoEl, nowMs);
+          } finally {
+            releasePoseFilter();
+          }
+
+          const worldLms = poseResult?.worldLandmarks?.[0];
+          const rawBody = worldLms
+            ? extractBodyPoseFromWorldLandmarks(worldLms, {
+                mirrorCamera: this.settings.mirrorCamera,
+                bodySensitivity: 0.65 + this.settings.bodyFollowStrength * 0.7,
+                neutralTorso: this.neutralTorso,
+              })
+            : null;
+
+          if (rawBody) {
+            this.bodyDetected = true;
+            // Track uncalibrated torso posture so "Calibrate Center" zeroes torso lean cleanly too
+            const uncal = extractBodyPoseFromWorldLandmarks(worldLms!, {
+              mirrorCamera: this.settings.mirrorCamera,
+              bodySensitivity: 1.0,
+            });
+            if (uncal) {
+              this.lastRawTorso = {
+                pitch: uncal.torsoPitch,
+                yaw: uncal.torsoYaw,
+                roll: uncal.torsoRoll,
+              };
+            }
+
+            this.currentBodyPose = {
+              torsoPitch: this.filterBank.filter('torsoPitch', rawBody.torsoPitch, tsSec),
+              torsoYaw: this.filterBank.filter('torsoYaw', rawBody.torsoYaw, tsSec),
+              torsoRoll: this.filterBank.filter('torsoRoll', rawBody.torsoRoll, tsSec),
+              torsoConfidence: rawBody.torsoConfidence,
+              rightArm: {
+                upperX: this.filterBank.filter('rArmX', rawBody.rightArm.upperX, tsSec),
+                upperY: this.filterBank.filter('rArmY', rawBody.rightArm.upperY, tsSec),
+                upperZ: this.filterBank.filter('rArmZ', rawBody.rightArm.upperZ, tsSec),
+                forearmX: this.filterBank.filter('rElbow', rawBody.rightArm.forearmX, tsSec),
+                confidence: rawBody.rightArm.confidence,
+              },
+              leftArm: {
+                upperX: this.filterBank.filter('lArmX', rawBody.leftArm.upperX, tsSec),
+                upperY: this.filterBank.filter('lArmY', rawBody.leftArm.upperY, tsSec),
+                upperZ: this.filterBank.filter('lArmZ', rawBody.leftArm.upperZ, tsSec),
+                forearmX: this.filterBank.filter('lElbow', rawBody.leftArm.forearmX, tsSec),
+                confidence: rawBody.leftArm.confidence,
+              },
+            };
+          } else {
+            this.bodyDetected = false;
+          }
+        } else {
+          this.bodyDetected = false;
+        }
       } catch {
         // Ignore single-frame video decode hiccups while keeping loop alive
       }
@@ -478,10 +698,16 @@ export class LiveTrackingController {
   };
 
   private emitFrame(audioLevel: number): void {
+    const bodyActive =
+      this.webcamActive &&
+      this.settings.trackingMode === 'full-body' &&
+      this.bodyDetected;
     const frame: LiveTrackingFrame = {
       pose: this.webcamActive && this.faceDetected ? this.currentPose : null,
+      bodyPose: bodyActive ? this.currentBodyPose : null,
       blendshapes: this.currentBlendshapes,
       faceDetected: this.faceDetected,
+      bodyDetected: this.bodyDetected,
       audioLevel,
       webcamActive: this.webcamActive,
       micActive: this.audioEngine.isActive(),
@@ -494,9 +720,16 @@ export class LiveTrackingController {
   private emitTelemetry(audioLevel: number): void {
     const telemetry: TrackingTelemetry = {
       faceDetected: this.faceDetected,
+      bodyDetected: this.bodyDetected,
+      bodyLoading: this.bodyLoading,
       fps: this.measuredFps,
       audioLevel,
       pose: this.currentPose,
+      torso: {
+        pitch: this.currentBodyPose.torsoPitch,
+        yaw: this.currentBodyPose.torsoYaw,
+        roll: this.currentBodyPose.torsoRoll,
+      },
     };
     for (const listener of this.telemetryListeners) {
       listener(telemetry);
@@ -509,6 +742,10 @@ export class LiveTrackingController {
     if (this.landmarker) {
       this.landmarker.close();
       this.landmarker = null;
+    }
+    if (this.poseLandmarker) {
+      this.poseLandmarker.close();
+      this.poseLandmarker = null;
     }
     this.frameListeners.clear();
     this.telemetryListeners.clear();

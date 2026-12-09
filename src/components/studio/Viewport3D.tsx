@@ -26,6 +26,9 @@ export function Viewport3D() {
   const autoBlink = useStudioStore((s) => s.autoBlink);
   const props = useStudioStore((s) => s.props);
   const lighting = useStudioStore((s) => s.lighting);
+  const particleEffect = useStudioStore((s) => s.particleEffect);
+  const particleIntensity = useStudioStore((s) => s.particleIntensity);
+  const particleBurstVersion = useStudioStore((s) => s.particleBurstVersion);
   const backgroundMode = useStudioStore((s) => s.backgroundMode);
   const customBgColor = useStudioStore((s) => s.customBgColor);
   const streamMode = useStudioStore((s) => s.streamMode);
@@ -46,6 +49,7 @@ export function Viewport3D() {
   const showGizmos = useStudioStore((s) => s.showGizmos);
   const activeResourcePack = useStudioStore((s) => s.activeResourcePack);
   const equipment = useStudioStore((s) => s.equipment);
+  const trackingMode = useStudioStore((s) => s.trackingSettings.trackingMode);
 
   const setRigMetrics = useStudioStore((s) => s.setRigMetrics);
   const uploadSkinFile = useStudioStore((s) => s.uploadSkinFile);
@@ -103,6 +107,10 @@ export function Viewport3D() {
       initialState.customBgColor,
       initialState.streamMode,
     );
+    controller.setParticleEffect(
+      initialState.particleEffect,
+      initialState.particleIntensity,
+    );
     controller.setIdleEnabled(initialState.idleEnabled);
     controller.start();
     controllerRef.current = controller;
@@ -115,18 +123,19 @@ export function Viewport3D() {
         controller.setTrackingPose(
           frame.pose,
           state.trackingSettings.bodyFollowStrength,
+          frame.bodyPose,
         );
         controller.setFaceBlendshapes(frame.blendshapes);
         controller.setAutoBlink(!frame.faceDetected && state.autoBlink);
       } else if (frame.micActive) {
-        controller.setTrackingPose(null);
+        controller.setTrackingPose(null, undefined, null);
         controller.setFaceBlendshapes({
           ...state.faceBlendshapes,
           jawOpen: Math.max(state.faceBlendshapes.jawOpen, frame.blendshapes.jawOpen),
         });
         controller.setAutoBlink(state.autoBlink);
       } else {
-        controller.setTrackingPose(null);
+        controller.setTrackingPose(null, undefined, null);
         controller.setFaceBlendshapes(state.faceBlendshapes);
         controller.setAutoBlink(state.autoBlink);
       }
@@ -189,6 +198,16 @@ export function Viewport3D() {
   useEffect(() => {
     controllerRef.current?.setBackground(backgroundMode, customBgColor, streamMode);
   }, [backgroundMode, customBgColor, streamMode]);
+
+  // Ambient Sparks & Celebratory Confetti Particle Effects
+  useEffect(() => {
+    controllerRef.current?.setParticleEffect(particleEffect, particleIntensity);
+  }, [particleEffect, particleIntensity]);
+
+  useEffect(() => {
+    if (particleBurstVersion === 0) return;
+    controllerRef.current?.triggerParticleBurst();
+  }, [particleBurstVersion]);
 
   // Smooth Camera Preset transitions
   useEffect(() => {
@@ -341,6 +360,8 @@ export function Viewport3D() {
       data-equipped-hand={equipment.sockets.rightHand.assetId ?? ''}
       data-equipped-armor={equipment.armor.chestplate.armorSetId ?? ''}
       data-world-prop={equipment.worldProp.assetId ?? ''}
+      data-tracking-mode={trackingMode}
+      data-particle-effect={particleEffect}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

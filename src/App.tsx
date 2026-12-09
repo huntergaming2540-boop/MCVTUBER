@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Eye, PanelLeft, PanelRight } from 'lucide-react';
+import { Eye, Minus, PanelLeft, PanelRight, Square, X } from 'lucide-react';
 import { FaceMapperPanel } from './components/mapper/FaceMapperPanel';
 import { BottomBar } from './components/studio/BottomBar';
 import { EquipmentPanel } from './components/studio/EquipmentPanel';
@@ -10,6 +10,19 @@ import { Viewport3D } from './components/studio/Viewport3D';
 import { useStudioStore } from './store/useStudioStore';
 import { studioTrackingController } from './tracking/faceTracker';
 
+interface DesktopBridge {
+  isDesktopApp?: boolean;
+  platform?: string;
+  minimize?: () => void;
+  toggleMaximize?: () => void;
+  close?: () => void;
+  setTransparentStreamMode?: (enabled: boolean) => void;
+}
+
+function getDesktopBridge(): DesktopBridge | undefined {
+  return (window as Window & { blockrigDesktop?: DesktopBridge }).blockrigDesktop;
+}
+
 export default function App() {
   const streamMode = useStudioStore((s) => s.streamMode);
   const leftDockOpen = useStudioStore((s) => s.leftDockOpen);
@@ -18,6 +31,11 @@ export default function App() {
   const faceMapperOpen = useStudioStore((s) => s.faceMapperOpen);
   const poseEditorOpen = useStudioStore((s) => s.poseEditorOpen);
   const equipmentPanelOpen = useStudioStore((s) => s.equipmentPanelOpen);
+
+  // Stream Mode is always 100% transparent (character only) for instant OBS & TikTok Live Studio capture
+  const isTransparentStream = streamMode;
+  const desktopBridge = getDesktopBridge();
+  const isDesktopApp = Boolean(desktopBridge?.isDesktopApp);
 
   const setLeftDockOpen = useStudioStore((s) => s.setLeftDockOpen);
   const setRightDockOpen = useStudioStore((s) => s.setRightDockOpen);
@@ -82,8 +100,31 @@ export default function App() {
     setEquipmentPanelOpen,
   ]);
 
+  // Sync 100% transparent document & Electron window state when Transparent + Stream Mode is active
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    html.classList.toggle('stream-transparent', isTransparentStream);
+    body.classList.toggle('bg-[#0d0f14]', !isTransparentStream);
+    body.classList.toggle('bg-transparent', isTransparentStream);
+    getDesktopBridge()?.setTransparentStreamMode?.(isTransparentStream);
+
+    return () => {
+      html.classList.remove('stream-transparent');
+      body.classList.add('bg-[#0d0f14]');
+      body.classList.remove('bg-transparent');
+      getDesktopBridge()?.setTransparentStreamMode?.(false);
+    };
+  }, [isTransparentStream]);
+
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0d0f14] text-[#edf0f5]">
+    <div
+      data-testid="studio-app-root"
+      data-transparent-stream={String(isTransparentStream)}
+      className={`relative h-screen w-screen overflow-hidden text-[#edf0f5] ${
+        isTransparentStream ? 'bg-transparent' : 'bg-[#0d0f14]'
+      }`}
+    >
       {/* Center: Full-bleed Interactive 3D Studio Viewport */}
       <main className="h-full w-full">
         <Viewport3D />
@@ -91,7 +132,11 @@ export default function App() {
 
       {/* Top Bar (Hidden in Clean Stream Mode) */}
       {!streamMode && (
-        <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex h-12 items-center justify-between gap-8 border-b border-white/[0.07] bg-[#0e1017]/92 px-5">
+        <header
+          className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex h-12 items-center justify-between gap-8 border-b border-white/[0.07] bg-[#0e1017]/92 px-5 ${
+            isDesktopApp ? 'app-drag-region' : ''
+          }`}
+        >
           {/* Zone 1: Single-element Brand Wordmark */}
           <span className="pointer-events-auto text-sm font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
             BlockRig Studio
@@ -100,7 +145,7 @@ export default function App() {
           {/* Zone 2: Concise single-line workspace controls */}
           <nav
             aria-label="Workspace panels"
-            className="pointer-events-auto hidden md:flex items-center gap-5 text-xs font-medium text-slate-400"
+            className="app-no-drag pointer-events-auto hidden md:flex items-center gap-5 text-xs font-medium text-slate-400"
           >
             <button
               type="button"
@@ -183,8 +228,8 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="pointer-events-auto flex items-center shrink-0">
+          {/* Zone 3: Single Primary Action (+ Frameless Desktop Window Controls in .exe) */}
+          <div className="app-no-drag pointer-events-auto flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={toggleStreamMode}
@@ -192,6 +237,34 @@ export default function App() {
             >
               Hide UI (H)
             </button>
+            {isDesktopApp && (
+              <div className="ml-1 flex items-center gap-1 border-l border-white/[0.08] pl-2">
+                <button
+                  type="button"
+                  onClick={() => desktopBridge?.minimize?.()}
+                  aria-label="Minimize window"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.08] hover:text-white"
+                >
+                  <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => desktopBridge?.toggleMaximize?.()}
+                  aria-label="Maximize or restore window"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.08] hover:text-white"
+                >
+                  <Square className="h-3 w-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => desktopBridge?.close?.()}
+                  aria-label="Close window"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-rose-500/25 hover:text-rose-200"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </div>
         </header>
       )}
@@ -244,13 +317,16 @@ export default function App() {
         </>
       )}
 
-      {/* Discreet Stream Mode Exit Button */}
+      {/* Discreet Stream Mode Exit Button (100% invisible until hovered in Transparent Stream Mode) */}
       {streamMode && (
         <button
           type="button"
+          data-testid="exit-stream-mode-btn"
           onClick={toggleStreamMode}
           aria-label="Exit Clean Stream Mode"
-          className="fixed right-4 bottom-4 z-30 flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#13161f]/80 px-3 py-1.5 text-xs font-medium text-slate-300 opacity-35 transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-amber-400"
+          className={`fixed right-4 bottom-4 z-30 flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#13161f]/85 px-3 py-1.5 text-xs font-medium text-slate-300 transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+            isTransparentStream ? 'opacity-0' : 'opacity-35'
+          }`}
         >
           <Eye className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
           <span className="whitespace-nowrap">Show Studio UI (H)</span>

@@ -75,14 +75,17 @@ import type {
   OuterLayerPartKey,
   OuterLayerVisibility,
   ParsedSkin,
+  ParticleEffectMode,
   RigMetrics,
 } from '../engine/types';
 import {
   studioTrackingController,
   type TrackerStatus,
 } from '../tracking/faceTracker';
+import type { TorsoEuler } from '../tracking/calibrationMath';
 import {
   DEFAULT_TRACKING_SETTINGS,
+  type HeadPose,
   type TrackingSettings,
 } from '../tracking/trackingMath';
 
@@ -144,8 +147,11 @@ export interface StudioState {
   profileMessage: string | null;
   profileError: string | null;
 
-  // Lighting & Shading
+  // Lighting, Particles & Shading
   lighting: LightingConfig;
+  particleEffect: ParticleEffectMode;
+  particleIntensity: number;
+  particleBurstVersion: number;
 
   // Background & OBS Stream Mode
   backgroundMode: BackgroundMode;
@@ -231,6 +237,9 @@ export interface StudioState {
     key: K,
     value: LightingConfig[K],
   ) => void;
+  setParticleEffect: (mode: ParticleEffectMode) => void;
+  setParticleIntensity: (intensity: number) => void;
+  triggerParticleBurst: () => void;
 
   setBackgroundMode: (mode: BackgroundMode) => void;
   setCustomBgColor: (hex: string) => void;
@@ -252,6 +261,7 @@ export interface StudioState {
   startMicLipSync: () => Promise<void>;
   stopMicLipSync: () => void;
   calibrateTrackingCenter: () => void;
+  applyTrackingCalibration: (headOffset: HeadPose, torsoOffset?: TorsoEuler | null) => void;
   resetTrackingCalibration: () => void;
   updateTrackingSetting: <K extends keyof TrackingSettings>(
     key: K,
@@ -371,6 +381,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   profileError: null,
 
   lighting: getLightingPreset('studio-soft'),
+  particleEffect: 'off',
+  particleIntensity: 0.75,
+  particleBurstVersion: 0,
 
   backgroundMode: 'studio',
   customBgColor: '#1b2234',
@@ -656,6 +669,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       },
     })),
 
+  setParticleEffect: (mode) => set({ particleEffect: mode }),
+
+  setParticleIntensity: (intensity) =>
+    set({ particleIntensity: Math.max(0.25, Math.min(1, intensity)) }),
+
+  triggerParticleBurst: () =>
+    set((state) => ({
+      particleEffect: 'confetti',
+      particleBurstVersion: state.particleBurstVersion + 1,
+    })),
+
   setBackgroundMode: (mode) => set({ backgroundMode: mode }),
   setCustomBgColor: (hex) => set({ customBgColor: hex, backgroundMode: 'custom' }),
   setStreamMode: (enabled) => set({ streamMode: enabled }),
@@ -734,6 +758,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ calibratedAt: Date.now() });
   },
 
+  applyTrackingCalibration: (headOffset, torsoOffset) => {
+    studioTrackingController.applyNeutralCalibration(headOffset, torsoOffset);
+    set({ calibratedAt: Date.now() });
+  },
+
   resetTrackingCalibration: () => {
     studioTrackingController.resetCalibration();
     set({ calibratedAt: null });
@@ -749,7 +778,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   resetTrackingSettings: () => {
-    const next: TrackingSettings = { ...DEFAULT_TRACKING_SETTINGS };
+    const next: TrackingSettings = {
+      ...DEFAULT_TRACKING_SETTINGS,
+      trackingMode: get().trackingSettings.trackingMode,
+    };
     studioTrackingController.updateSettings(next);
     set({ trackingSettings: next });
   },

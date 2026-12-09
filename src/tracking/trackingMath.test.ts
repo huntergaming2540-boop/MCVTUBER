@@ -117,9 +117,17 @@ describe('Phase 3 One-Euro Filter & MediaPipe ARKit Tracking Math', () => {
       { pitch: 0, yaw: 0, roll: 0 },
       { headSensitivity: 1.5, mirrorCamera: true },
     );
-    assert.equal(extreme.pitch, -0.62);
+    assert.equal(extreme.pitch, 0.62);
     assert.equal(extreme.yaw, -0.82);
     assert.equal(extreme.roll, -0.52);
+
+    // Looking up (negative raw pitch) must produce negative Three.js X rotation (head tilts up)
+    const lookUp = applyCalibrationAndSensitivity(
+      { pitch: -0.3, yaw: 0, roll: 0 },
+      { pitch: 0, yaw: 0, roll: 0 },
+      { headSensitivity: 1.0, mirrorCamera: true },
+    );
+    assert.ok(lookUp.pitch < 0, 'looking up should stay negative pitch (-X in Three.js)');
   });
 
   it('mapMediaPipeBlendshapes maps ARKit 52 categories with L<->R mirroring and blink/mouth scaling', () => {

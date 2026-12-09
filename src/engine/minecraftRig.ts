@@ -5,6 +5,7 @@ import {
   compositeBaseFaceRgba,
   type FaceBlendshapes,
 } from './faceRigMath';
+import type { BodyTrackPose } from '../tracking/bodyTrackingMath';
 import type { HeadPose } from '../tracking/trackingMath';
 import {
   createCinematicVoxelMaterial,
@@ -148,6 +149,7 @@ export class MinecraftAvatarRig {
   private emoteTimer = 0;
   private idleEnabled = true;
   private trackedHeadPose: HeadPose | null = null;
+  private trackedBodyPose: BodyTrackPose | null = null;
   private bodyFollowStrength = 0.65;
 
   // Reusable scratch vectors (zero per-frame heap allocations)
@@ -623,8 +625,19 @@ export class MinecraftAvatarRig {
     this.faceRig.setAutoBlink(enabled);
   }
 
-  setTrackingPose(pose: HeadPose | null, bodyFollowStrength?: number): void {
+  setTrackingPose(
+    pose: HeadPose | null,
+    bodyFollowStrength?: number,
+    bodyPose?: BodyTrackPose | null,
+  ): void {
     this.trackedHeadPose = pose ? { ...pose } : null;
+    this.trackedBodyPose = bodyPose
+      ? {
+          ...bodyPose,
+          rightArm: { ...bodyPose.rightArm },
+          leftArm: { ...bodyPose.leftArm },
+        }
+      : null;
     if (typeof bodyFollowStrength === 'number') {
       this.bodyFollowStrength = Math.max(0, Math.min(1, bodyFollowStrength));
     }
@@ -916,8 +929,56 @@ export class MinecraftAvatarRig {
       lForearmX += Math.sin(this.elapsed * 1.65 + 0.5) * 0.018 * swayScale;
     }
 
-    // 3. Live Webcam Head Tracking + VTuber Pose-Lock Hybrid Blending
-    if (this.trackedHeadPose) {
+    // 3. Live Webcam Head & Optional Full-Body/Arms Tracking + Pose-Lock Hybrid Blending
+    const hasFullBody = this.trackedBodyPose !== null && !this.poseLockEnabled;
+
+    if (hasFullBody && this.trackedBodyPose) {
+      const bp = this.trackedBodyPose;
+      const torsoGain = Math.min(1.25, this.bodyFollowStrength * 1.25);
+      const torsoBlend =
+        Math.min(1, Math.max(0, (bp.torsoConfidence - 0.3) / 0.4)) * torsoGain;
+
+      // Distribute torso lean/twist smoothly across lower waist (35%) and upper chest (65%)
+      const lowerPitch = bp.torsoPitch * 0.35 * torsoBlend;
+      const upperPitch = bp.torsoPitch * 0.65 * torsoBlend;
+      const lowerYaw = bp.torsoYaw * 0.35 * torsoBlend;
+      const upperYaw = bp.torsoYaw * 0.65 * torsoBlend;
+      const lowerRoll = bp.torsoRoll * 0.35 * torsoBlend;
+      const upperRoll = bp.torsoRoll * 0.65 * torsoBlend;
+
+      lowerTorsoX += lowerPitch;
+      lowerTorsoY += lowerYaw;
+      lowerTorsoZ += lowerRoll;
+      upperTorsoX += upperPitch;
+      upperTorsoY += upperYaw;
+      upperTorsoZ += upperRoll;
+
+      // Drive head cleanly on top of live torso posture (compensating partial torso turn)
+      if (this.trackedHeadPose) {
+        const { pitch, yaw, roll } = this.trackedHeadPose;
+        neckX += pitch - (lowerPitch + upperPitch) * 0.45;
+        neckY += yaw - (lowerYaw + upperYaw) * 0.45;
+        neckZ += roll - (lowerRoll + upperRoll) * 0.45;
+      }
+
+      // Blend right arm & elbow toward live tracked 3D arm pose weighted by confidence
+      const rBlend = Math.min(1, Math.max(0, (bp.rightArm.confidence - 0.35) / 0.4));
+      if (rBlend > 0.001) {
+        rUpperArmX = THREE.MathUtils.lerp(rUpperArmX, bp.rightArm.upperX, rBlend);
+        rUpperArmY = THREE.MathUtils.lerp(rUpperArmY, bp.rightArm.upperY, rBlend);
+        rUpperArmZ = THREE.MathUtils.lerp(rUpperArmZ, bp.rightArm.upperZ, rBlend);
+        rForearmX = THREE.MathUtils.lerp(rForearmX, bp.rightArm.forearmX, rBlend);
+      }
+
+      // Blend left arm & elbow toward live tracked 3D arm pose weighted by confidence
+      const lBlend = Math.min(1, Math.max(0, (bp.leftArm.confidence - 0.35) / 0.4));
+      if (lBlend > 0.001) {
+        lUpperArmX = THREE.MathUtils.lerp(lUpperArmX, bp.leftArm.upperX, lBlend);
+        lUpperArmY = THREE.MathUtils.lerp(lUpperArmY, bp.leftArm.upperY, lBlend);
+        lUpperArmZ = THREE.MathUtils.lerp(lUpperArmZ, bp.leftArm.upperZ, lBlend);
+        lForearmX = THREE.MathUtils.lerp(lForearmX, bp.leftArm.forearmX, lBlend);
+      }
+    } else if (this.trackedHeadPose) {
       const { pitch, yaw, roll } = this.trackedHeadPose;
 
       if (this.poseLockEnabled) {
@@ -937,7 +998,7 @@ export class MinecraftAvatarRig {
         rUpperArmX += yaw * 0.06 * swayScale;
         rForearmX += pitch * 0.05 * swayScale;
       } else {
-        // FULL-BODY FOLLOW MODE:
+        // HEAD-ONLY MODE WITH PROCEDURAL UPPER-BODY FOLLOW:
         const follow = this.bodyFollowStrength;
         const torsoYaw = yaw * 0.3 * follow;
         const torsoPitch = pitch * 0.2 * follow;

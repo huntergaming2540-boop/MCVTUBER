@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, ipcMain, session } = require('electron');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -22,6 +22,7 @@ const MIME_TYPES = {
 };
 
 let staticServer = null;
+let mainWindow = null;
 
 function startLocalDistServer() {
   return new Promise((resolve, reject) => {
@@ -80,13 +81,16 @@ async function createMainWindow() {
     callback(false);
   });
 
+  // Frameless transparent window enables true 100% transparent character overlay in Stream Mode
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 1024,
     minHeight: 680,
     title: 'BlockRig Studio',
-    backgroundColor: '#0d0f14',
+    frame: false,
+    transparent: true,
+    hasShadow: true,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -96,8 +100,36 @@ async function createMainWindow() {
     },
   });
 
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
   await win.loadURL(appOrigin);
 }
+
+ipcMain.on('window:minimize', () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.on('window:toggle-maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
+  }
+});
+
+ipcMain.on('window:close', () => {
+  mainWindow?.close();
+});
+
+ipcMain.on('window:set-transparent-stream', (_event, enabled) => {
+  if (!mainWindow) return;
+  const active = Boolean(enabled);
+  mainWindow.setHasShadow(!active);
+});
 
 app.whenReady().then(() => {
   void createMainWindow();
