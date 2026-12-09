@@ -8,6 +8,11 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CAMERA_PRESETS } from './lightingPresets';
 import type { FaceBlendshapes } from './faceRigMath';
+import { backgroundKeepAlive } from './backgroundKeepAlive';
+import {
+  computeSafeDeltaSec,
+  shouldRunWorkerFallback,
+} from './backgroundSchedulerMath';
 import {
   DEFAULT_FPS_LIMIT,
   getTargetPixelRatio,
@@ -267,6 +272,7 @@ export class StudioSceneController {
   private streamMode = false;
   private fpsLimit: FpsLimit = DEFAULT_FPS_LIMIT;
   private lowRamMode = false;
+  private backgroundRunEnabled = true;
   private poseEditorOpen = false;
   private showGizmos = true;
   private selectedBoneId: PoseBoneId | null = null;
@@ -280,6 +286,9 @@ export class StudioSceneController {
   private frameId = 0;
   private lastTime = performance.now();
   private lastRenderMs = 0;
+  private lastRafMs = 0;
+  private bgFrameCount = 0;
+  private unsubscribeBgTick: (() => void) | null = null;
   private lastWidth = 0;
   private lastHeight = 0;
 
@@ -602,10 +611,21 @@ export class StudioSceneController {
     }
   }
 
-  setPerformanceConfig(fpsLimit: FpsLimit, lowRamMode: boolean): void {
+  setPerformanceConfig(
+    fpsLimit: FpsLimit,
+    lowRamMode: boolean,
+    backgroundRunEnabled: boolean = this.backgroundRunEnabled,
+  ): void {
     this.fpsLimit = fpsLimit;
     const lowRamChanged = this.lowRamMode !== lowRamMode;
     this.lowRamMode = lowRamMode;
+    this.backgroundRunEnabled = backgroundRunEnabled;
+
+    backgroundKeepAlive.setConfig(
+      this.backgroundRunEnabled,
+      this.fpsLimit,
+      this.lowRamMode,
+    );
 
     if (lowRamChanged) {
       const targetDpr = getTargetPixelRatio(
@@ -639,6 +659,13 @@ export class StudioSceneController {
       this.renderer.compile(this.scene, this.camera);
     }
     this.lastTime = performance.now();
+    this.lastRafMs = this.lastTime;
+    backgroundKeepAlive.setConfig(
+      this.backgroundRunEnabled,
+      this.fpsLimit,
+      this.lowRamMode,
+    );
+    this.unsubscribeBgTick = backgroundKeepAlive.subscribeTick(this.handleWorkerTick);
     this.tick();
   }
 
@@ -967,18 +994,8 @@ export class StudioSceneController {
     this.frameId = window.setTimeout(poll, 5);
   }
 
-  private tick = (): void => {
-    if (this.disposed) return;
-
-    const now = performance.now();
-
-    // Respect user FPS limiter on GPU so high-refresh monitors don't overwork CPU/GPU
-    if (!this.isSoftwareGl && this.lastRenderMs > 0 && !shouldRenderFrame(now - this.lastRenderMs, this.fpsLimit)) {
-      this.frameId = requestAnimationFrame(this.tick);
-      return;
-    }
-
-    const dt = Math.min((now - this.lastTime) / 1000, 0.1);
+  private stepAndRender(now: number): void {
+    const dt = computeSafeDeltaSec(now, this.lastTime, 0.1);
     this.lastTime = now;
     this.lastRenderMs = now;
 
@@ -1007,6 +1024,45 @@ export class StudioSceneController {
     this.rig.update(dt);
     this.particles.update(dt);
     this.renderCurrentFrame();
+  }
+
+  /**
+   * Off-thread Web Worker tick fallback: seamlessly drives 3D animation & WebGL rendering
+   * when another app (e.g. a fullscreen game, OBS, or TikTok Studio) occludes the browser
+   * window and Chromium suspends `requestAnimationFrame`.
+   */
+  private handleWorkerTick = (now: number): void => {
+    if (!this.started || this.disposed || !this.backgroundRunEnabled) return;
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    // On software WebGL in foreground, keep clean afterDraw pacing; step via worker when occluded/hidden
+    if (this.isSoftwareGl && !isHidden) return;
+    if (!shouldRunWorkerFallback(isHidden, now - this.lastRafMs, this.backgroundRunEnabled)) {
+      return;
+    }
+
+    const minElapsedOk = this.isSoftwareGl
+      ? now - this.lastRenderMs >= 75
+      : this.lastRenderMs === 0 || shouldRenderFrame(now - this.lastRenderMs, this.fpsLimit);
+    if (!minElapsedOk) return;
+
+    this.stepAndRender(now);
+    this.bgFrameCount += 1;
+    this.renderer.domElement.dataset.bgFrames = String(this.bgFrameCount);
+  };
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const now = performance.now();
+    this.lastRafMs = now;
+
+    // Respect user FPS limiter on GPU so high-refresh monitors don't overwork CPU/GPU
+    if (!this.isSoftwareGl && this.lastRenderMs > 0 && !shouldRenderFrame(now - this.lastRenderMs, this.fpsLimit)) {
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
+
+    this.stepAndRender(now);
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -1017,6 +1073,10 @@ export class StudioSceneController {
 
   dispose(): void {
     this.disposed = true;
+    if (this.unsubscribeBgTick) {
+      this.unsubscribeBgTick();
+      this.unsubscribeBgTick = null;
+    }
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();

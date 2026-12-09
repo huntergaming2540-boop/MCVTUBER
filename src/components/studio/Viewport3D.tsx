@@ -34,6 +34,7 @@ export function Viewport3D() {
   const streamMode = useStudioStore((s) => s.streamMode);
   const fpsLimit = useStudioStore((s) => s.fpsLimit);
   const lowRamMode = useStudioStore((s) => s.lowRamMode);
+  const backgroundRunEnabled = useStudioStore((s) => s.backgroundRunEnabled);
   const cameraPreset = useStudioStore((s) => s.cameraPreset);
   const cameraPresetVersion = useStudioStore((s) => s.cameraPresetVersion);
   const idleEnabled = useStudioStore((s) => s.idleEnabled);
@@ -116,6 +117,7 @@ export function Viewport3D() {
     controller.setPerformanceConfig(
       initialState.fpsLimit,
       initialState.lowRamMode,
+      initialState.backgroundRunEnabled,
     );
     controller.setIdleEnabled(initialState.idleEnabled);
     controller.start();
@@ -205,10 +207,10 @@ export function Viewport3D() {
     controllerRef.current?.setBackground(backgroundMode, customBgColor, streamMode);
   }, [backgroundMode, customBgColor, streamMode]);
 
-  // FPS Limiter & Low-RAM Mode updates
+  // FPS Limiter, Low-RAM Mode & Background Keep-Alive updates
   useEffect(() => {
-    controllerRef.current?.setPerformanceConfig(fpsLimit, lowRamMode);
-  }, [fpsLimit, lowRamMode]);
+    controllerRef.current?.setPerformanceConfig(fpsLimit, lowRamMode, backgroundRunEnabled);
+  }, [fpsLimit, lowRamMode, backgroundRunEnabled]);
 
   // Ambient Sparks & Celebratory Confetti Particle Effects
   useEffect(() => {
@@ -375,6 +377,7 @@ export function Viewport3D() {
       data-particle-effect={particleEffect}
       data-fps-limit={String(fpsLimit)}
       data-low-ram={String(lowRamMode)}
+      data-background-run={String(backgroundRunEnabled)}
       data-shadow-softness={lighting.shadowSoftness.toFixed(2)}
       data-contact-shadow={lighting.contactShadowIntensity.toFixed(2)}
       data-pupil-scale={(faceMap.pupilScale ?? 1).toFixed(2)}

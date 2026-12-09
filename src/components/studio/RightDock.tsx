@@ -40,6 +40,7 @@ export function RightDock() {
   const customBgColor = useStudioStore((s) => s.customBgColor);
   const fpsLimit = useStudioStore((s) => s.fpsLimit);
   const lowRamMode = useStudioStore((s) => s.lowRamMode);
+  const backgroundRunEnabled = useStudioStore((s) => s.backgroundRunEnabled);
   const rightDockOpen = useStudioStore((s) => s.rightDockOpen);
   const rightDockTab = useStudioStore((s) => s.rightDockTab);
   const isRecording = useStudioStore((s) => s.isRecording);
@@ -55,6 +56,7 @@ export function RightDock() {
   const setCustomBgColor = useStudioStore((s) => s.setCustomBgColor);
   const setFpsLimit = useStudioStore((s) => s.setFpsLimit);
   const setLowRamMode = useStudioStore((s) => s.setLowRamMode);
+  const setBackgroundRunEnabled = useStudioStore((s) => s.setBackgroundRunEnabled);
   const setRightDockOpen = useStudioStore((s) => s.setRightDockOpen);
   const setRightDockTab = useStudioStore((s) => s.setRightDockTab);
   const requestSnapshotPng = useStudioStore((s) => s.requestSnapshotPng);
@@ -555,6 +557,28 @@ export function RightDock() {
               </span>
               <span className="mt-0.5 text-[11px] leading-snug text-slate-400">
                 1× render scale, no bloom/shadows, 240p cam
+              </span>
+            </span>
+          </label>
+
+          <label
+            htmlFor="background-run-checkbox"
+            className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-[#181c26] px-2.5 py-2 transition-colors hover:border-white/[0.14]"
+          >
+            <input
+              id="background-run-checkbox"
+              data-testid="background-run-toggle"
+              type="checkbox"
+              checked={backgroundRunEnabled}
+              onChange={(e) => setBackgroundRunEnabled(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-white/25 bg-[#0e1017] accent-amber-400"
+            />
+            <span className="flex flex-col">
+              <span className="text-xs font-medium leading-tight text-slate-200">
+                Run in Background
+              </span>
+              <span className="mt-0.5 text-[11px] leading-snug text-slate-400">
+                Keep avatar &amp; tracking active behind fullscreen apps
               </span>
             </span>
           </label>

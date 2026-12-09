@@ -61,6 +61,7 @@ export interface SavedWorkspacePrefs {
   extrusionDepth: number;
   fpsLimit?: FpsLimit;
   lowRamMode?: boolean;
+  backgroundRunEnabled?: boolean;
 }
 
 export function sanitizePropsConfig(candidate: unknown): AvatarPropsConfig {
@@ -88,7 +89,17 @@ export function sanitizePropsConfig(candidate: unknown): AvatarPropsConfig {
 export function saveWorkspacePrefs(prefs: SavedWorkspacePrefs): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY_WORKSPACE, JSON.stringify(prefs));
+    let next = prefs;
+    if (typeof prefs.backgroundRunEnabled !== 'boolean') {
+      const existing = window.localStorage.getItem(STORAGE_KEY_WORKSPACE);
+      if (existing) {
+        const parsed = JSON.parse(existing) as Record<string, unknown>;
+        if (typeof parsed.backgroundRunEnabled === 'boolean') {
+          next = { ...prefs, backgroundRunEnabled: parsed.backgroundRunEnabled };
+        }
+      }
+    }
+    window.localStorage.setItem(STORAGE_KEY_WORKSPACE, JSON.stringify(next));
   } catch {
     // Ignore storage quota errors
   }
@@ -107,6 +118,7 @@ export function loadWorkspacePrefs(): SavedWorkspacePrefs | null {
       extrusionDepth: Math.max(0.4, Math.min(1.0, rawDepth)),
       fpsLimit: sanitizeFpsLimit(obj.fpsLimit),
       lowRamMode: Boolean(obj.lowRamMode),
+      backgroundRunEnabled: obj.backgroundRunEnabled !== false,
     };
   } catch {
     return null;

@@ -70,11 +70,21 @@ export class AudioLipSyncEngine {
     this.active = true;
   }
 
+  /** Re-activates the Web Audio context if browser occlusion suspended it. */
+  ensureRunning(): void {
+    if (this.active && this.audioCtx && this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
+    }
+  }
+
   /** Samples current normalized speech amplitude (0..1) with speech-band gating. */
   sampleLevel(dtSec: number): number {
     if (!this.active || !this.analyser || !this.freqBins || !this.timeBins || !this.audioCtx) {
       this.smoothedLevel = Math.max(0, this.smoothedLevel - dtSec * 6);
       return this.smoothedLevel;
+    }
+    if (this.audioCtx.state === 'suspended') {
+      void this.audioCtx.resume().catch(() => {});
     }
 
     this.analyser.getByteFrequencyData(this.freqBins);

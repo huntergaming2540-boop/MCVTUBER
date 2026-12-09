@@ -1,4 +1,10 @@
 import type { FaceLandmarker, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { backgroundKeepAlive } from '../engine/backgroundKeepAlive';
+import {
+  computeSafeDeltaSec,
+  nextMonotonicTimestampMs,
+  shouldRunWorkerFallback,
+} from '../engine/backgroundSchedulerMath';
 import {
   createNeutralBlendshapes,
   type FaceBlendshapes,
@@ -183,17 +189,32 @@ export class LiveTrackingController {
   private rafId = 0;
   private lastVideoTime = -1;
   private lastAiDetectMs = 0;
+  private lastDetectTimestampMs = -1;
   private lastLoopMs = 0;
+  private lastRafMs = 0;
   private lastTelemetryMs = 0;
   private fpsSamples = 0;
   private fpsWindowStart = 0;
   private measuredFps = 0;
   private fpsLimit: FpsLimit = DEFAULT_FPS_LIMIT;
   private lowRamMode = false;
+  private backgroundRunEnabled = true;
+  private unsubscribeBgTick: (() => void) | null = null;
+  private visibilityListenerBound = false;
 
   private frameListeners = new Set<FrameListener>();
   private telemetryListeners = new Set<TelemetryListener>();
   private previewVideoEl: HTMLVideoElement | null = null;
+
+  private onVisibilityChangeBound = () => {
+    if (!this.backgroundRunEnabled) return;
+    if (this.videoEl && this.webcamActive && this.videoEl.paused) {
+      void this.videoEl.play().catch(() => {});
+    }
+    if (this.audioEngine.isActive()) {
+      this.audioEngine.ensureRunning();
+    }
+  };
 
   constructor() {
     this.filterBank.setSmoothing(this.settings.smoothing);
@@ -226,9 +247,19 @@ export class LiveTrackingController {
     }
   }
 
-  setPerformanceConfig(fpsLimit: FpsLimit, lowRamMode: boolean): void {
+  setPerformanceConfig(
+    fpsLimit: FpsLimit,
+    lowRamMode: boolean,
+    backgroundRunEnabled: boolean = this.backgroundRunEnabled,
+  ): void {
     this.fpsLimit = fpsLimit;
     this.lowRamMode = lowRamMode;
+    this.backgroundRunEnabled = backgroundRunEnabled;
+    backgroundKeepAlive.setConfig(
+      this.backgroundRunEnabled,
+      this.fpsLimit,
+      this.lowRamMode,
+    );
   }
 
   private releasePoseLandmarker(): void {
@@ -440,11 +471,23 @@ export class LiveTrackingController {
         await this.ensurePoseLandmarkerLoaded();
       }
 
-      // 3. Create offscreen driving video element
+      // 3. Create DOM-anchored 1x1 offscreen driving video element
+      // Keeping it in the DOM prevents Chromium from suspending webcam video decoding
+      // when another app (game, OBS, TikTok Studio) goes fullscreen over the browser.
       const video = document.createElement('video');
       video.playsInline = true;
       video.muted = true;
       video.autoplay = true;
+      video.setAttribute('aria-hidden', 'true');
+      video.style.position = 'fixed';
+      video.style.left = '-4px';
+      video.style.top = '-4px';
+      video.style.width = '1px';
+      video.style.height = '1px';
+      video.style.opacity = '0.001';
+      video.style.pointerEvents = 'none';
+      video.style.zIndex = '-1';
+      document.body.appendChild(video);
       video.srcObject = stream;
       await video.play();
 
@@ -453,6 +496,8 @@ export class LiveTrackingController {
       this.webcamActive = true;
       this.lastVideoTime = -1;
       this.filterBank.reset();
+
+      backgroundKeepAlive.primeFromUserGesture();
 
       if (this.previewVideoEl) {
         this.previewVideoEl.srcObject = stream;
@@ -482,6 +527,7 @@ export class LiveTrackingController {
     if (this.videoEl) {
       this.videoEl.pause();
       this.videoEl.srcObject = null;
+      this.videoEl.remove();
       this.videoEl = null;
     }
     if (this.previewVideoEl) {
@@ -513,6 +559,7 @@ export class LiveTrackingController {
 
   async startMic(): Promise<void> {
     await this.audioEngine.start();
+    backgroundKeepAlive.primeFromUserGesture();
     this.ensureLoopRunning();
   }
 
@@ -527,8 +574,21 @@ export class LiveTrackingController {
   }
 
   private ensureLoopRunning(): void {
+    if (!this.unsubscribeBgTick) {
+      backgroundKeepAlive.setConfig(
+        this.backgroundRunEnabled,
+        this.fpsLimit,
+        this.lowRamMode,
+      );
+      this.unsubscribeBgTick = backgroundKeepAlive.subscribeTick(this.handleWorkerTick);
+    }
+    if (!this.visibilityListenerBound && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
+      this.visibilityListenerBound = true;
+    }
     if (this.rafId !== 0) return;
     this.lastLoopMs = performance.now();
+    this.lastRafMs = this.lastLoopMs;
     this.fpsWindowStart = this.lastLoopMs;
     this.fpsSamples = 0;
     this.rafId = requestAnimationFrame(this.loop);
@@ -539,15 +599,42 @@ export class LiveTrackingController {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    if (this.unsubscribeBgTick) {
+      this.unsubscribeBgTick();
+      this.unsubscribeBgTick = null;
+    }
+    if (this.visibilityListenerBound && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
+      this.visibilityListenerBound = false;
+    }
   }
 
-  private loop = (nowMs: number): void => {
+  private handleWorkerTick = (nowMs: number): void => {
+    if (!this.backgroundRunEnabled) return;
+    if (!this.webcamActive && !this.audioEngine.isActive()) return;
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (!shouldRunWorkerFallback(isHidden, nowMs - this.lastRafMs, this.backgroundRunEnabled)) {
+      return;
+    }
+    if (this.videoEl && this.webcamActive && this.videoEl.paused) {
+      void this.videoEl.play().catch(() => {});
+    }
+    this.stepTracking(nowMs);
+  };
+
+  private loop = (): void => {
     if (!this.webcamActive && !this.audioEngine.isActive()) {
       this.rafId = 0;
       return;
     }
+    const nowMs = performance.now();
+    this.lastRafMs = nowMs;
+    this.stepTracking(nowMs);
+    this.rafId = requestAnimationFrame(this.loop);
+  };
 
-    const dtSec = Math.max(0.001, Math.min((nowMs - this.lastLoopMs) / 1000, 0.08));
+  private stepTracking(nowMs: number): void {
+    const dtSec = computeSafeDeltaSec(nowMs, this.lastLoopMs, 0.08);
     this.lastLoopMs = nowMs;
     const tsSec = nowMs / 1000;
 
@@ -564,6 +651,8 @@ export class LiveTrackingController {
     ) {
       this.lastVideoTime = this.videoEl.currentTime;
       this.lastAiDetectMs = nowMs;
+      const safeDetectTs = nextMonotonicTimestampMs(nowMs, this.lastDetectTimestampMs);
+      this.lastDetectTimestampMs = safeDetectTs;
       this.fpsSamples++;
       if (nowMs - this.fpsWindowStart >= 600) {
         this.measuredFps = Math.round(
@@ -577,7 +666,7 @@ export class LiveTrackingController {
         const releaseFilter = acquireMediaPipeStderrFilter();
         let result;
         try {
-          result = this.landmarker.detectForVideo(this.videoEl, nowMs);
+          result = this.landmarker.detectForVideo(this.videoEl, safeDetectTs);
         } finally {
           releaseFilter();
         }
@@ -645,7 +734,7 @@ export class LiveTrackingController {
           const releasePoseFilter = acquireMediaPipeStderrFilter();
           let poseResult;
           try {
-            poseResult = this.poseLandmarker.detectForVideo(this.videoEl, nowMs);
+            poseResult = this.poseLandmarker.detectForVideo(this.videoEl, safeDetectTs);
           } finally {
             releasePoseFilter();
           }
@@ -722,9 +811,7 @@ export class LiveTrackingController {
       this.lastTelemetryMs = nowMs;
       this.emitTelemetry(audioLevel);
     }
-
-    this.rafId = requestAnimationFrame(this.loop);
-  };
+  }
 
   private emitFrame(audioLevel: number): void {
     const bodyActive =

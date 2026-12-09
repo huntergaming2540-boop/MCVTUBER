@@ -7,6 +7,7 @@ import {
   sanitizePupilScale,
   type FaceBlendshapes,
 } from '../engine/faceRigMath';
+import { backgroundKeepAlive } from '../engine/backgroundKeepAlive';
 import { getLightingPreset } from '../engine/lightingPresets';
 import {
   DEFAULT_FPS_LIMIT,
@@ -175,6 +176,7 @@ export interface StudioState {
   streamMode: boolean;
   fpsLimit: FpsLimit;
   lowRamMode: boolean;
+  backgroundRunEnabled: boolean;
 
   // Camera & Animation
   cameraPreset: CameraPresetId;
@@ -267,6 +269,7 @@ export interface StudioState {
   toggleStreamMode: () => void;
   setFpsLimit: (limit: FpsLimit) => void;
   setLowRamMode: (enabled: boolean) => void;
+  setBackgroundRunEnabled: (enabled: boolean) => void;
 
   setCameraPreset: (preset: CameraPresetId) => void;
   setIdleEnabled: (enabled: boolean) => void;
@@ -369,7 +372,12 @@ const initialFaceMap = resolveInitialFaceMap(initialSkin);
 const initialWorkspace = loadWorkspacePrefs();
 const initialFpsLimit: FpsLimit = initialWorkspace?.fpsLimit ?? DEFAULT_FPS_LIMIT;
 const initialLowRamMode: boolean = initialWorkspace?.lowRamMode ?? false;
-studioTrackingController.setPerformanceConfig(initialFpsLimit, initialLowRamMode);
+const initialBackgroundRun: boolean = initialWorkspace?.backgroundRunEnabled ?? true;
+studioTrackingController.setPerformanceConfig(
+  initialFpsLimit,
+  initialLowRamMode,
+  initialBackgroundRun,
+);
 const initialSavedPose = loadPoseFromStorage();
 const initialPoseData = initialSavedPose ?? clonePoseData(POSE_PRESETS['idle-standing']);
 const initialStarterPack = createStarterResourcePack();
@@ -423,6 +431,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   streamMode: false,
   fpsLimit: initialFpsLimit,
   lowRamMode: initialLowRamMode,
+  backgroundRunEnabled: initialBackgroundRun,
 
   cameraPreset: 'full-body',
   cameraPresetVersion: 0,
@@ -755,32 +764,70 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setBackgroundMode: (mode) => set({ backgroundMode: mode }),
   setCustomBgColor: (hex) => set({ customBgColor: hex, backgroundMode: 'custom' }),
-  setStreamMode: (enabled) => set({ streamMode: enabled }),
-  toggleStreamMode: () => set((state) => ({ streamMode: !state.streamMode })),
+  setStreamMode: (enabled) => {
+    if (enabled && get().backgroundRunEnabled) {
+      backgroundKeepAlive.primeFromUserGesture();
+    }
+    set({ streamMode: enabled });
+  },
+  toggleStreamMode: () =>
+    set((state) => {
+      const next = !state.streamMode;
+      if (next && state.backgroundRunEnabled) {
+        backgroundKeepAlive.primeFromUserGesture();
+      }
+      return { streamMode: next };
+    }),
 
   setFpsLimit: (limit) => {
     const nextFps = sanitizeFpsLimit(limit);
     const s = get();
-    studioTrackingController.setPerformanceConfig(nextFps, s.lowRamMode);
+    studioTrackingController.setPerformanceConfig(
+      nextFps,
+      s.lowRamMode,
+      s.backgroundRunEnabled,
+    );
     saveWorkspacePrefs({
       props: s.props,
       extrusionDepth: s.extrusionDepth,
       fpsLimit: nextFps,
       lowRamMode: s.lowRamMode,
+      backgroundRunEnabled: s.backgroundRunEnabled,
     });
     set({ fpsLimit: nextFps });
   },
 
   setLowRamMode: (enabled) => {
     const s = get();
-    studioTrackingController.setPerformanceConfig(s.fpsLimit, enabled);
+    studioTrackingController.setPerformanceConfig(
+      s.fpsLimit,
+      enabled,
+      s.backgroundRunEnabled,
+    );
     saveWorkspacePrefs({
       props: s.props,
       extrusionDepth: s.extrusionDepth,
       fpsLimit: s.fpsLimit,
       lowRamMode: enabled,
+      backgroundRunEnabled: s.backgroundRunEnabled,
     });
     set({ lowRamMode: enabled });
+  },
+
+  setBackgroundRunEnabled: (enabled) => {
+    const s = get();
+    studioTrackingController.setPerformanceConfig(s.fpsLimit, s.lowRamMode, enabled);
+    if (enabled) {
+      backgroundKeepAlive.primeFromUserGesture();
+    }
+    saveWorkspacePrefs({
+      props: s.props,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+      backgroundRunEnabled: enabled,
+    });
+    set({ backgroundRunEnabled: enabled });
   },
 
   setCameraPreset: (preset) =>
