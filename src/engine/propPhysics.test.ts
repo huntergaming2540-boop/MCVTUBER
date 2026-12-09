@@ -45,16 +45,23 @@ describe('Phase 4 Cape Spring Physics & 3D Prop Profile Serialization', () => {
   });
 
   it('sanitizePropsConfig & parseProfileJson preserve valid props and fallback safely for legacy v1 profiles', () => {
-    assert.deepEqual(sanitizePropsConfig({ head: 'crown', back: 'cape', hand: 'diamond-sword' }), {
+    const valid = sanitizePropsConfig({
       head: 'crown',
+      face: 'classic-glasses',
       back: 'cape',
       hand: 'diamond-sword',
     });
-    assert.deepEqual(sanitizePropsConfig({ head: 'unknown', back: null, hand: 42 }), {
-      head: 'none',
-      back: 'none',
-      hand: 'none',
-    });
+    assert.equal(valid.head, 'crown');
+    assert.equal(valid.face, 'classic-glasses');
+    assert.equal(valid.back, 'cape');
+    assert.equal(valid.hand, 'diamond-sword');
+    assert.equal(valid.transforms?.face.scale, 1);
+
+    const fallback = sanitizePropsConfig({ head: 'unknown', face: 'bad', back: null, hand: 42 });
+    assert.equal(fallback.head, 'none');
+    assert.equal(fallback.face, 'none');
+    assert.equal(fallback.back, 'none');
+    assert.equal(fallback.hand, 'none');
 
     const runner = getDemoSkinBlueprints()[0];
     const map = smartAutoDetectFaceMap(runner.rgba);
@@ -76,14 +83,14 @@ describe('Phase 4 Cape Spring Physics & 3D Prop Profile Serialization', () => {
       },
       faceMap: map,
       lighting: getLightingPreset('warm-cozy'),
-      props: { head: 'crown', back: 'wings', hand: 'studio-mic' },
+      props: { head: 'crown', face: 'round-glasses', back: 'wings', hand: 'studio-mic' },
     });
 
     const parsed = parseProfileJson(json);
-    assert.deepEqual(parsed.props, {
-      head: 'crown',
-      back: 'wings',
-      hand: 'studio-mic',
-    });
+    assert.equal(parsed.props?.head, 'crown');
+    assert.equal(parsed.props?.face, 'round-glasses');
+    assert.equal(parsed.props?.back, 'wings');
+    assert.equal(parsed.props?.hand, 'studio-mic');
+    assert.equal(parsed.props?.transforms?.head.scale, 1);
   });
 });

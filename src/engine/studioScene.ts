@@ -5,10 +5,16 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CAMERA_PRESETS } from './lightingPresets';
 import type { FaceBlendshapes } from './faceRigMath';
+import {
+  DEFAULT_FPS_LIMIT,
+  getTargetPixelRatio,
+  shouldRenderFrame,
+  type FpsLimit,
+} from './performanceMath';
+import { computeShadowParameters } from './shadowMath';
 import type { BodyTrackPose } from '../tracking/bodyTrackingMath';
 import type { HeadPose } from '../tracking/trackingMath';
 import { MinecraftAvatarRig } from './minecraftRig';
@@ -40,29 +46,87 @@ function detectSoftwareWebGL(): boolean {
   return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
 }
 
-/** Creates a soft radial contact shadow CanvasTexture for grounded avatar separation. */
-function createContactShadowTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(
-    size / 2,
-    size / 2,
-    size * 0.08,
-    size / 2,
-    size / 2,
-    size * 0.48,
-  );
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.52)');
-  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.18)');
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
+interface ContactShadowUniforms {
+  [uniform: string]: THREE.IUniform<number>;
+  uOpacity: { value: number };
+  uSoftness: { value: number };
+  uCoreTightness: { value: number };
+}
+
+/**
+ * Procedural twin-boot + diffused penumbra contact shadow shader.
+ * Renders crisp grounded ambient occlusion under both boots at low softness and
+ * smoothly blooms into a velvety softbox studio shadow pool at high softness.
+ */
+function createContactShadowMaterial(
+  initialOpacity: number,
+  initialSoftness: number,
+  initialCoreTightness: number,
+): { material: THREE.ShaderMaterial; uniforms: ContactShadowUniforms } {
+  const uniforms: ContactShadowUniforms = {
+    uOpacity: { value: initialOpacity },
+    uSoftness: { value: initialSoftness },
+    uCoreTightness: { value: initialCoreTightness },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uOpacity;
+      uniform float uSoftness;
+      uniform float uCoreTightness;
+      varying vec2 vUv;
+
+      float bootOcclusion(vec2 p, vec2 center, vec2 radii, float feather) {
+        vec2 d = (p - center) / radii;
+        float dist = length(d);
+        return 1.0 - smoothstep(max(0.05, 0.72 - feather * 0.55), 1.0 + feather * 0.65, dist);
+      }
+
+      void main() {
+        vec2 p = (vUv - 0.5) * 2.0;
+        float radial = length(p);
+        if (radial >= 1.0) discard;
+
+        // Grounded twin-boot contact occlusion cores under left & right Minecraft legs
+        float feather = mix(0.18, 1.0, uSoftness);
+        vec2 bootRadii = mix(vec2(0.19, 0.23), vec2(0.32, 0.34), uSoftness);
+        float leftBoot = bootOcclusion(p, vec2(-0.18, 0.0), bootRadii, feather);
+        float rightBoot = bootOcclusion(p, vec2(0.18, 0.0), bootRadii, feather);
+        float dualCore = max(leftBoot, rightBoot);
+
+        // Directional softbox penumbra offset slightly away from the warm key light
+        vec2 dirOffset = p - vec2(-0.14, 0.16);
+        float penumbraDist = length(dirOffset * vec2(0.95, 1.08));
+        float penumbraInner = mix(0.28, 0.04, uSoftness);
+        float penumbraOuter = mix(0.68, 0.98, uSoftness);
+        float penumbra = 1.0 - smoothstep(penumbraInner, penumbraOuter, penumbraDist);
+
+        // Blend sharp inner occlusion core with diffused ambient pool
+        float coreWeight = mix(0.42, 0.85, uCoreTightness);
+        float shadowShape = clamp(dualCore * coreWeight + penumbra * mix(0.36, 0.62, uSoftness), 0.0, 1.0);
+        // Smooth circular boundary guard so disc edge never clips
+        float edgeMask = 1.0 - smoothstep(0.74, 1.0, radial);
+        float alpha = shadowShape * edgeMask * uOpacity;
+
+        gl_FragColor = vec4(0.02, 0.03, 0.06, alpha);
+      }
+    `,
+  });
+
+  return { material, uniforms };
 }
 
 /** Creates a subtle studio stage floor grid texture with smooth radial alpha falloff. */
@@ -187,19 +251,22 @@ export class StudioSceneController {
   private studioBackdropTexture: THREE.CanvasTexture;
   private floorMesh: THREE.Mesh;
   private shadowCatcher: THREE.Mesh;
+  private shadowCatcherMaterial: THREE.ShadowMaterial;
   private contactShadow: THREE.Mesh;
+  private contactShadowUniforms: ContactShadowUniforms;
   private floorTexture: THREE.CanvasTexture;
-  private contactShadowTexture: THREE.CanvasTexture;
 
-  // Post-processing (GPU only)
+  // Post-processing (GPU only, lazily allocated and disposed in Low-RAM / Stream Mode)
   private composer: EffectComposer | null = null;
-  private ssaoPass: SSAOPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private bloomStrength = 0;
 
-  // State & Loop
+  // State, Performance & Loop
   private backgroundMode: BackgroundMode = 'studio';
   private customBgColor = '#171c28';
   private streamMode = false;
+  private fpsLimit: FpsLimit = DEFAULT_FPS_LIMIT;
+  private lowRamMode = false;
   private poseEditorOpen = false;
   private showGizmos = true;
   private selectedBoneId: PoseBoneId | null = null;
@@ -212,6 +279,7 @@ export class StudioSceneController {
   private disposed = false;
   private frameId = 0;
   private lastTime = performance.now();
+  private lastRenderMs = 0;
   private lastWidth = 0;
   private lastHeight = 0;
 
@@ -249,11 +317,12 @@ export class StudioSceneController {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false,
     });
+    this.bloomStrength = initialLighting.bloomStrength;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = initialLighting.exposure;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
+      getTargetPixelRatio(window.devicePixelRatio, this.lowRamMode, this.isSoftwareGl),
     );
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -316,8 +385,8 @@ export class StudioSceneController {
       initialLighting.keyIntensity,
     );
     this.keyLight.position.set(2.8, 4.2, 3.4);
-    this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.castShadow = !this.isSoftwareGl && !this.lowRamMode;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.camera.near = 0.5;
     this.keyLight.shadow.camera.far = 14;
     const d = 2.0;
@@ -370,31 +439,37 @@ export class StudioSceneController {
     this.studioStageGroup.add(this.floorMesh);
 
     // Subtle soft shadow catcher plane on top of studio floor
+    const initialShadow = computeShadowParameters(
+      initialLighting.shadowSoftness,
+      initialLighting.contactShadowIntensity,
+    );
     const catcherGeo = new THREE.CircleGeometry(3.4, 48);
     catcherGeo.rotateX(-Math.PI / 2);
-    const catcherMat = new THREE.ShadowMaterial({
-      opacity: 0.34,
+    this.shadowCatcherMaterial = new THREE.ShadowMaterial({
+      opacity: initialShadow.catcherOpacity,
       depthWrite: false,
     });
-    this.shadowCatcher = new THREE.Mesh(catcherGeo, catcherMat);
+    this.shadowCatcher = new THREE.Mesh(catcherGeo, this.shadowCatcherMaterial);
     this.shadowCatcher.position.y = 0.004;
     this.shadowCatcher.receiveShadow = true;
     this.studioStageGroup.add(this.shadowCatcher);
 
-    // Grounded soft radial contact shadow disc directly beneath avatar feet (offset >= 0.015)
-    this.contactShadowTexture = createContactShadowTexture();
-    const contactGeo = new THREE.CircleGeometry(0.68, 36);
+    // Grounded procedural contact shadow disc directly beneath avatar boots (offset >= 0.015)
+    const contactGeo = new THREE.PlaneGeometry(1.75, 1.75);
     contactGeo.rotateX(-Math.PI / 2);
-    const contactMat = new THREE.MeshBasicMaterial({
-      map: this.contactShadowTexture,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.62,
-    });
-    this.contactShadow = new THREE.Mesh(contactGeo, contactMat);
+    const contactShader = createContactShadowMaterial(
+      initialShadow.contactOpacity,
+      initialShadow.softness,
+      initialShadow.contactCoreTightness,
+    );
+    this.contactShadowUniforms = contactShader.uniforms;
+    this.contactShadow = new THREE.Mesh(contactGeo, contactShader.material);
     this.contactShadow.position.y = 0.016;
+    this.contactShadow.scale.setScalar(initialShadow.contactScale);
+    this.contactShadow.visible = initialShadow.contactOpacity > 0.002;
     this.studioStageGroup.add(this.contactShadow);
 
+    this.applyShadowConfig(initialLighting);
     this.scene.add(this.studioStageGroup);
 
     // --- Avatar Rig ---
@@ -466,21 +541,55 @@ export class StudioSceneController {
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDownBound);
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUpBound);
 
-    // --- GPU Post-Processing (SSAO crevice depth + subtle Bloom + ACES Output) ---
-    if (!this.isSoftwareGl) {
+    // --- GPU Post-Processing (lazily allocated only when bloom is needed & not Low-RAM/Transparent) ---
+    this.syncComposerLifecycle();
+
+    // Responsive ResizeObserver
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+  }
+
+  private disposeComposer(): void {
+    if (this.bloomPass) {
+      this.bloomPass.dispose();
+      this.bloomPass = null;
+    }
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+    }
+  }
+
+  /**
+   * Allocates lightweight Bloom post-processing only when actually visible,
+   * and frees all GPU render targets immediately in Low-RAM or Transparent/Stream Mode.
+   */
+  private syncComposerLifecycle(): void {
+    const isTransparent = this.streamMode || this.backgroundMode === 'transparent';
+    const wantsComposer =
+      !this.isSoftwareGl &&
+      !this.lowRamMode &&
+      !isTransparent &&
+      this.bloomStrength > 0.01;
+
+    if (!wantsComposer) {
+      this.disposeComposer();
+      return;
+    }
+
+    if (!this.composer) {
       this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(
+        getTargetPixelRatio(window.devicePixelRatio, this.lowRamMode, this.isSoftwareGl),
+      );
+      this.composer.setSize(this.lastWidth, this.lastHeight);
+
       const renderPass = new RenderPass(this.scene, this.camera);
       this.composer.addPass(renderPass);
 
-      this.ssaoPass = new SSAOPass(this.scene, this.camera, width, height);
-      this.ssaoPass.kernelRadius = 0.28;
-      this.ssaoPass.minDistance = 0.001;
-      this.ssaoPass.maxDistance = 0.075;
-      this.composer.addPass(this.ssaoPass);
-
       this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(width, height),
-        initialLighting.bloomStrength,
+        new THREE.Vector2(this.lastWidth, this.lastHeight),
+        this.bloomStrength,
         0.35,
         0.92,
       );
@@ -488,11 +597,38 @@ export class StudioSceneController {
 
       const outputPass = new OutputPass();
       this.composer.addPass(outputPass);
+    } else if (this.bloomPass) {
+      this.bloomPass.strength = this.bloomStrength;
     }
+  }
 
-    // Responsive ResizeObserver
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
-    this.resizeObserver.observe(container);
+  setPerformanceConfig(fpsLimit: FpsLimit, lowRamMode: boolean): void {
+    this.fpsLimit = fpsLimit;
+    const lowRamChanged = this.lowRamMode !== lowRamMode;
+    this.lowRamMode = lowRamMode;
+
+    if (lowRamChanged) {
+      const targetDpr = getTargetPixelRatio(
+        window.devicePixelRatio,
+        this.lowRamMode,
+        this.isSoftwareGl,
+      );
+      this.renderer.setPixelRatio(targetDpr);
+      this.renderer.setSize(this.lastWidth, this.lastHeight);
+
+      const allowShadows = !this.isSoftwareGl && !this.lowRamMode && !this.streamMode;
+      this.keyLight.castShadow = allowShadows;
+      this.renderer.shadowMap.enabled = allowShadows;
+
+      this.syncComposerLifecycle();
+      if (this.composer) {
+        this.composer.setPixelRatio(targetDpr);
+        this.composer.setSize(this.lastWidth, this.lastHeight);
+      }
+      if (this.started && !this.disposed) {
+        this.renderCurrentFrame();
+      }
+    }
   }
 
   /** Starts the render loop once the initial skin and scene state are configured. */
@@ -518,6 +654,9 @@ export class StudioSceneController {
 
   setFaceMap(faceMap: FaceFeatureMap): void {
     this.rig.setFaceMap(faceMap);
+    if (this.started && !this.disposed) {
+      this.renderCurrentFrame();
+    }
   }
 
   setFaceBlendshapes(shapes: FaceBlendshapes): void {
@@ -538,6 +677,9 @@ export class StudioSceneController {
 
   setProps(props: AvatarPropsConfig): void {
     this.rig.setProps(props);
+    if (this.started && !this.disposed) {
+      this.renderCurrentFrame();
+    }
   }
 
   setEquipment(pack: LoadedResourcePack, config: EquipmentConfig): void {
@@ -636,6 +778,22 @@ export class StudioSceneController {
     this.rig.setOuterLayerVisibility(visibility);
   }
 
+  private applyShadowConfig(config: LightingConfig): void {
+    const params = computeShadowParameters(
+      config.shadowSoftness,
+      config.contactShadowIntensity,
+    );
+    this.keyLight.shadow.radius = params.shadowRadius;
+    this.keyLight.shadow.normalBias = params.shadowNormalBias;
+    this.shadowCatcherMaterial.opacity = params.catcherOpacity;
+
+    this.contactShadowUniforms.uOpacity.value = params.contactOpacity;
+    this.contactShadowUniforms.uSoftness.value = params.softness;
+    this.contactShadowUniforms.uCoreTightness.value = params.contactCoreTightness;
+    this.contactShadow.scale.setScalar(params.contactScale);
+    this.contactShadow.visible = params.contactOpacity > 0.002;
+  }
+
   setLighting(config: LightingConfig): void {
     this.keyLight.color.set(config.keyColor);
     this.keyLight.intensity = config.keyIntensity;
@@ -652,12 +810,15 @@ export class StudioSceneController {
         ? config.rimIntensity * 0.72
         : config.rimIntensity * 0.35;
 
+    this.bloomStrength = config.bloomStrength;
     this.renderer.toneMappingExposure = config.exposure;
-    if (this.bloomPass) {
-      this.bloomPass.strength = config.bloomStrength;
-    }
+    this.applyShadowConfig(config);
+    this.syncComposerLifecycle();
     this.rig.updateLighting(config);
     this.particles.setLightingPreset(config.presetId);
+    if (this.started && !this.disposed) {
+      this.renderCurrentFrame();
+    }
   }
 
   setParticleEffect(mode: ParticleEffectMode, intensity: number): void {
@@ -682,7 +843,11 @@ export class StudioSceneController {
     const isTransparent = streamMode || mode === 'transparent';
     const showStage = mode === 'studio' && !streamMode;
     this.studioStageGroup.visible = showStage;
+    const allowShadows = !this.isSoftwareGl && !this.lowRamMode && !streamMode;
+    this.keyLight.castShadow = allowShadows;
+    this.renderer.shadowMap.enabled = allowShadows;
     this.syncGizmoVisibility();
+    this.syncComposerLifecycle();
 
     if (isTransparent) {
       this.scene.background = null;
@@ -806,8 +971,16 @@ export class StudioSceneController {
     if (this.disposed) return;
 
     const now = performance.now();
-    const dt = Math.min((now - this.lastTime) / 1000, 0.08);
+
+    // Respect user FPS limiter on GPU so high-refresh monitors don't overwork CPU/GPU
+    if (!this.isSoftwareGl && this.lastRenderMs > 0 && !shouldRenderFrame(now - this.lastRenderMs, this.fpsLimit)) {
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
+
+    const dt = Math.min((now - this.lastTime) / 1000, 0.1);
     this.lastTime = now;
+    this.lastRenderMs = now;
 
     // Smooth exponentially damped camera framing transition
     if (this.camTransitionActive) {
@@ -861,12 +1034,9 @@ export class StudioSceneController {
     (this.contactShadow.material as THREE.Material).dispose();
     this.studioBackdropTexture.dispose();
     this.floorTexture.dispose();
-    this.contactShadowTexture.dispose();
     this.envRenderTarget.dispose();
 
-    if (this.composer) {
-      this.composer.dispose();
-    }
+    this.disposeComposer();
 
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDownBound);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUpBound);

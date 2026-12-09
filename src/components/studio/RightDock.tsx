@@ -1,6 +1,7 @@
 import {
   Camera,
   ChevronRight,
+  Gauge,
   PartyPopper,
   RotateCcw,
   Sparkles,
@@ -8,6 +9,7 @@ import {
   Video,
 } from 'lucide-react';
 import { LIGHTING_PRESETS } from '../../engine/lightingPresets';
+import { FPS_LIMIT_OPTIONS } from '../../engine/performanceMath';
 import type { BackgroundMode, ParticleEffectMode } from '../../engine/types';
 import { useStudioStore } from '../../store/useStudioStore';
 import { TrackingPanel } from './TrackingPanel';
@@ -36,6 +38,8 @@ export function RightDock() {
   const particleIntensity = useStudioStore((s) => s.particleIntensity);
   const backgroundMode = useStudioStore((s) => s.backgroundMode);
   const customBgColor = useStudioStore((s) => s.customBgColor);
+  const fpsLimit = useStudioStore((s) => s.fpsLimit);
+  const lowRamMode = useStudioStore((s) => s.lowRamMode);
   const rightDockOpen = useStudioStore((s) => s.rightDockOpen);
   const rightDockTab = useStudioStore((s) => s.rightDockTab);
   const isRecording = useStudioStore((s) => s.isRecording);
@@ -49,6 +53,8 @@ export function RightDock() {
   const triggerParticleBurst = useStudioStore((s) => s.triggerParticleBurst);
   const setBackgroundMode = useStudioStore((s) => s.setBackgroundMode);
   const setCustomBgColor = useStudioStore((s) => s.setCustomBgColor);
+  const setFpsLimit = useStudioStore((s) => s.setFpsLimit);
+  const setLowRamMode = useStudioStore((s) => s.setLowRamMode);
   const setRightDockOpen = useStudioStore((s) => s.setRightDockOpen);
   const setRightDockTab = useStudioStore((s) => s.setRightDockTab);
   const requestSnapshotPng = useStudioStore((s) => s.requestSnapshotPng);
@@ -311,6 +317,54 @@ export function RightDock() {
               className="studio-slider"
             />
           </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label htmlFor="shadow-softness-slider" className="text-xs text-slate-300">
+                Shadow Softness
+              </label>
+              <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                {Math.round(lighting.shadowSoftness * 100)}%
+              </span>
+            </div>
+            <input
+              id="shadow-softness-slider"
+              data-testid="shadow-softness-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={lighting.shadowSoftness}
+              onChange={(e) =>
+                updateLightingField('shadowSoftness', parseFloat(e.target.value))
+              }
+              className="studio-slider"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label htmlFor="contact-shadow-slider" className="text-xs text-slate-300">
+                Contact Shadow
+              </label>
+              <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                {Math.round(lighting.contactShadowIntensity * 100)}%
+              </span>
+            </div>
+            <input
+              id="contact-shadow-slider"
+              data-testid="contact-shadow-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={lighting.contactShadowIntensity}
+              onChange={(e) =>
+                updateLightingField('contactShadowIntensity', parseFloat(e.target.value))
+              }
+              className="studio-slider"
+            />
+          </div>
         </section>
 
         <div className="h-px bg-white/[0.07]" />
@@ -441,6 +495,69 @@ export function RightDock() {
               </div>
             </div>
           )}
+        </section>
+
+        <div className="h-px bg-white/[0.07]" />
+
+        {/* Performance & RAM Limiter */}
+        <section>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+              <Gauge className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Performance &amp; RAM
+            </span>
+            <span className="font-mono text-[11px] tabular-nums text-slate-400">
+              {fpsLimit === 0 ? 'Uncapped' : `${fpsLimit} fps cap`}
+            </span>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Viewport FPS limit"
+            className="grid grid-cols-4 gap-1 rounded-lg bg-[#0e1017] p-1"
+          >
+            {FPS_LIMIT_OPTIONS.map((opt) => {
+              const active = fpsLimit === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  data-testid={`fps-limit-${opt.value}`}
+                  onClick={() => setFpsLimit(opt.value)}
+                  aria-pressed={active}
+                  className={`rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                    active
+                      ? 'bg-amber-500/20 text-amber-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <label
+            htmlFor="low-ram-mode-checkbox"
+            className="mt-2.5 flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-[#181c26] px-2.5 py-2 transition-colors hover:border-white/[0.14]"
+          >
+            <input
+              id="low-ram-mode-checkbox"
+              data-testid="low-ram-toggle"
+              type="checkbox"
+              checked={lowRamMode}
+              onChange={(e) => setLowRamMode(e.target.checked)}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-white/25 bg-[#0e1017] accent-amber-400"
+            />
+            <span className="flex flex-col">
+              <span className="text-xs font-medium leading-tight text-slate-200">
+                Low-RAM Mode
+              </span>
+              <span className="mt-0.5 text-[11px] leading-snug text-slate-400">
+                1× render scale, no bloom/shadows, 240p cam
+              </span>
+            </span>
+          </label>
         </section>
 
         <div className="h-px bg-white/[0.07]" />

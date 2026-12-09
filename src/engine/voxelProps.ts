@@ -1,11 +1,22 @@
 import * as THREE from 'three';
 import {
+  createDefaultPropsTransforms,
+  sanitizePropsTransforms,
+  type PropTransformAdjustment,
+} from './propAdjustMath';
+import {
   computeCapeTargetAngles,
   createSpringState,
   stepSpringDamper,
   type SpringState,
 } from './propPhysics';
-import type { AvatarPropsConfig, BackPropId, HandPropId, HeadPropId } from './types';
+import type {
+  AvatarPropsConfig,
+  BackPropId,
+  FacePropId,
+  HandPropId,
+  HeadPropId,
+} from './types';
 import { PIXEL_SIZE } from './voxelExtruder';
 
 interface VoxelBoxSpec {
@@ -211,20 +222,145 @@ function buildStudioMicGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Manages optional 3D voxel accessories mounted directly onto the Minecraft avatar bones:
- * - Head props (`neckPivot`): Crown, Floating Halo, Gamer Cat Ears
- * - Back props (`torsoPivot`): Spring-Physics Royal Cape, Articulated Flutter Wings
- * - Hand props (`rightShoulder`): 3D Diamond Sword, Streamer Handheld Mic
+ * Classic dark-rimmed rectangular voxel glasses with nose bridge & wrap-around temple arms.
+ * Centered at local (0, 0, 0) = exact head center; front rims sit cleanly proud of 3D brows & hair.
+ */
+function buildClassicGlassesFrameGeometry(): THREE.BufferGeometry {
+  const frame = '#1e2433';
+  const accent = '#3b455e';
+  const zFront = 4.68;
+  const cy = -0.92;
+  const boxes: VoxelBoxSpec[] = [
+    // Nose bridge
+    { x: 0, y: cy + 0.36, z: zFront, w: 1.15, h: 0.4, d: 0.42, color: accent },
+  ];
+
+  for (const side of [-1, 1]) {
+    const cx = side * 2.15;
+    // Top, bottom, inner, outer rectangular rim bars (frames rows 4 & 5 cleanly)
+    boxes.push({ x: cx, y: cy + 1.22, z: zFront, w: 3.4, h: 0.4, d: 0.44, color: frame });
+    boxes.push({ x: cx, y: cy - 1.22, z: zFront, w: 3.4, h: 0.38, d: 0.42, color: frame });
+    boxes.push({ x: cx - side * 1.5, y: cy, z: zFront, w: 0.4, h: 2.52, d: 0.42, color: frame });
+    boxes.push({ x: cx + side * 1.5, y: cy, z: zFront, w: 0.42, h: 2.52, d: 0.44, color: frame });
+    // Corner hinge extending out to side of 3D hat layer
+    boxes.push({ x: side * 4.18, y: cy + 0.88, z: zFront - 0.14, w: 1.05, h: 0.4, d: 0.52, color: accent });
+    // Side temple arm wrapping cleanly back along head sides
+    boxes.push({ x: side * 4.62, y: cy + 0.84, z: 1.85, w: 0.36, h: 0.38, d: 5.5, color: frame });
+    // Ear hook tip
+    boxes.push({ x: side * 4.62, y: cy + 0.24, z: -0.95, w: 0.36, h: 1.1, d: 0.42, color: accent });
+  }
+  return buildMergedVoxelPropGeometry(boxes);
+}
+
+function buildClassicGlassesLensGeometry(): THREE.BufferGeometry {
+  const cy = -0.92;
+  const boxes: VoxelBoxSpec[] = [
+    { x: -2.15, y: cy, z: 4.64, w: 2.62, h: 2.04, d: 0.14, color: '#bae6fd' },
+    { x: 2.15, y: cy, z: 4.64, w: 2.62, h: 2.04, d: 0.14, color: '#bae6fd' },
+  ];
+  return buildMergedVoxelPropGeometry(boxes);
+}
+
+/** Warm brushed-gold scholar round/octagonal voxel glasses. */
+function buildRoundGlassesFrameGeometry(): THREE.BufferGeometry {
+  const gold = '#eab308';
+  const goldAccent = '#ca8a04';
+  const zFront = 4.68;
+  const cy = -0.92;
+  const boxes: VoxelBoxSpec[] = [
+    // Curved nose bridge
+    { x: 0, y: cy + 0.34, z: zFront, w: 1.12, h: 0.32, d: 0.36, color: goldAccent },
+  ];
+
+  for (const side of [-1, 1]) {
+    const cx = side * 2.15;
+    // Sleek octagonal gold rim framing both 1px & 2px eyes cleanly
+    boxes.push({ x: cx, y: cy + 1.24, z: zFront, w: 1.92, h: 0.32, d: 0.38, color: gold });
+    boxes.push({ x: cx, y: cy - 1.24, z: zFront, w: 1.92, h: 0.32, d: 0.38, color: gold });
+    boxes.push({ x: cx - 1.42, y: cy, z: zFront, w: 0.32, h: 1.62, d: 0.38, color: gold });
+    boxes.push({ x: cx + 1.42, y: cy, z: zFront, w: 0.32, h: 1.62, d: 0.38, color: gold });
+    // Refined corner bevel voxels
+    boxes.push({ x: cx - 1.12, y: cy + 0.94, z: zFront, w: 0.42, h: 0.4, d: 0.38, color: goldAccent });
+    boxes.push({ x: cx + 1.12, y: cy + 0.94, z: zFront, w: 0.42, h: 0.4, d: 0.38, color: goldAccent });
+    boxes.push({ x: cx - 1.12, y: cy - 0.94, z: zFront, w: 0.42, h: 0.4, d: 0.38, color: goldAccent });
+    boxes.push({ x: cx + 1.12, y: cy - 0.94, z: zFront, w: 0.42, h: 0.4, d: 0.38, color: goldAccent });
+    // Hinge & slender gold temples
+    boxes.push({ x: side * 4.06, y: cy + 0.56, z: zFront - 0.14, w: 1.18, h: 0.32, d: 0.4, color: goldAccent });
+    boxes.push({ x: side * 4.62, y: cy + 0.56, z: 1.85, w: 0.3, h: 0.32, d: 5.5, color: gold });
+    boxes.push({ x: side * 4.62, y: cy, z: -0.95, w: 0.3, h: 0.98, d: 0.36, color: goldAccent });
+  }
+  return buildMergedVoxelPropGeometry(boxes);
+}
+
+function buildRoundGlassesLensGeometry(): THREE.BufferGeometry {
+  const cy = -0.92;
+  const boxes: VoxelBoxSpec[] = [];
+  for (const side of [-1, 1]) {
+    const cx = side * 2.15;
+    boxes.push({ x: cx, y: cy, z: 4.64, w: 2.5, h: 1.48, d: 0.14, color: '#fef3c7' });
+    boxes.push({ x: cx, y: cy, z: 4.64, w: 1.82, h: 2.16, d: 0.14, color: '#fef3c7' });
+  }
+  return buildMergedVoxelPropGeometry(boxes);
+}
+
+/** Iconic dark voxel pixel sunglasses with crisp diagonal white reflection glint pixels. */
+function buildPixelShadesGeometry(): THREE.BufferGeometry {
+  const frame = '#0f121a';
+  const lens = '#181e2c';
+  const glint = '#e0f2fe';
+  const glintSoft = '#7dd3fc';
+  const zFront = 4.7;
+  const cy = -0.88;
+  const boxes: VoxelBoxSpec[] = [
+    // Full-width top brow bar
+    { x: 0, y: cy + 0.98, z: zFront, w: 8.85, h: 0.62, d: 0.48, color: frame },
+    // Nose bridge notch
+    { x: 0, y: cy + 0.62, z: zFront, w: 1.35, h: 0.5, d: 0.48, color: frame },
+  ];
+
+  for (const side of [-1, 1]) {
+    const cx = side * 2.2;
+    // Stepped dark shade lens blocks fully covering rows 4 & 5
+    boxes.push({ x: cx, y: cy + 0.04, z: zFront, w: 3.45, h: 1.54, d: 0.46, color: lens });
+    boxes.push({ x: cx, y: cy - 0.92, z: zFront, w: 2.65, h: 0.54, d: 0.46, color: frame });
+    // Outer frame bevel
+    boxes.push({ x: cx + side * 1.66, y: cy + 0.12, z: zFront, w: 0.44, h: 1.62, d: 0.48, color: frame });
+    // Iconic diagonal pixel-art specular glint on front of lenses
+    boxes.push({ x: cx - 0.85, y: cy + 0.34, z: zFront + 0.24, w: 0.52, h: 0.52, d: 0.1, color: glint });
+    boxes.push({ x: cx - 0.35, y: cy - 0.18, z: zFront + 0.24, w: 0.52, h: 0.52, d: 0.1, color: glintSoft });
+    boxes.push({ x: cx + 0.35, y: cy + 0.34, z: zFront + 0.24, w: 0.48, h: 0.48, d: 0.1, color: glint });
+    // Thick sporty side arms
+    boxes.push({ x: side * 4.62, y: cy + 0.9, z: 1.85, w: 0.42, h: 0.58, d: 5.7, color: frame });
+    boxes.push({ x: side * 4.62, y: cy + 0.28, z: -0.98, w: 0.42, h: 1.0, d: 0.48, color: frame });
+  }
+  return buildMergedVoxelPropGeometry(boxes);
+}
+
+const BASE_HEAD_POS = new THREE.Vector3(0, 8.65 * PIXEL_SIZE, 0);
+const BASE_FACE_POS = new THREE.Vector3(0, 4.0 * PIXEL_SIZE, 0);
+const BASE_BACK_POS = new THREE.Vector3(0, 5.4 * PIXEL_SIZE, -2.75 * PIXEL_SIZE);
+const BASE_HAND_POS = new THREE.Vector3(0, -5.0 * PIXEL_SIZE, 1.4 * PIXEL_SIZE);
+
+/**
+ * Manages optional adjustable 3D voxel accessories mounted directly onto the Minecraft avatar bones:
+ * - Head props (`head`): Crown, Floating Halo, Gamer Cat Ears
+ * - Face / Eyewear props (`head`): Classic Glasses, Round Glasses, Pixel Shades
+ * - Back props (`upperTorso`): Spring-Physics Royal Cape, Articulated Flutter Wings
+ * - Hand props (`rightForearm`): 3D Diamond Sword, Streamer Handheld Mic
  */
 export class VoxelPropsManager {
   readonly headGroup = new THREE.Group();
+  readonly faceGroup = new THREE.Group();
   readonly backGroup = new THREE.Group();
   readonly handGroup = new THREE.Group();
 
   private material: THREE.Material;
   private haloMaterial: THREE.MeshStandardMaterial;
+  private glassLensMaterial: THREE.MeshStandardMaterial;
 
   private headMesh: THREE.Mesh | null = null;
+  private faceFrameMesh: THREE.Mesh | null = null;
+  private faceLensMesh: THREE.Mesh | null = null;
   private capePivot = new THREE.Group();
   private capeMesh: THREE.Mesh | null = null;
   private leftWingPivot = new THREE.Group();
@@ -233,7 +369,13 @@ export class VoxelPropsManager {
   private rightWingMesh: THREE.Mesh | null = null;
   private handMesh: THREE.Mesh | null = null;
 
-  private config: AvatarPropsConfig = { head: 'none', back: 'none', hand: 'none' };
+  private config: AvatarPropsConfig = {
+    head: 'none',
+    face: 'none',
+    back: 'none',
+    hand: 'none',
+    transforms: createDefaultPropsTransforms(),
+  };
 
   // Spring physics states
   private capePitchSpring: SpringState = createSpringState(0.14);
@@ -251,14 +393,25 @@ export class VoxelPropsManager {
       emissive: new THREE.Color('#f59e0b'),
       emissiveIntensity: 0.55,
     });
+    this.glassLensMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.28,
+      roughness: 0.08,
+      metalness: 0.15,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      envMapIntensity: 1.4,
+    });
 
     this.headGroup.name = 'Props_Head';
-    // Sit right above top of 8px head + 0.6px outer Hat shell
-    this.headGroup.position.set(0, 8.65 * PIXEL_SIZE, 0);
+    this.headGroup.position.copy(BASE_HEAD_POS);
+
+    this.faceGroup.name = 'Props_Face';
+    this.faceGroup.position.copy(BASE_FACE_POS);
 
     this.backGroup.name = 'Props_Back';
-    // Mounted on upperTorso (pivot at +6px above pelvis -> +5.4px places cape top at 11.4px above pelvis)
-    this.backGroup.position.set(0, 5.4 * PIXEL_SIZE, -2.75 * PIXEL_SIZE);
+    this.backGroup.position.copy(BASE_BACK_POS);
     this.backGroup.add(this.capePivot);
 
     this.rightWingPivot.position.set(-1.4 * PIXEL_SIZE, -1.6 * PIXEL_SIZE, -0.2 * PIXEL_SIZE);
@@ -267,13 +420,36 @@ export class VoxelPropsManager {
     this.backGroup.add(this.leftWingPivot);
 
     this.handGroup.name = 'Props_Hand';
-    // Mounted on rightForearm (elbow pivot is -4px below shoulder -> -5.0px reaches right hand at -9.0px)
-    this.handGroup.position.set(0, -5.0 * PIXEL_SIZE, 1.4 * PIXEL_SIZE);
+    this.handGroup.position.copy(BASE_HAND_POS);
+  }
+
+  private applyGroupTransform(
+    group: THREE.Group,
+    basePos: THREE.Vector3,
+    adj: PropTransformAdjustment,
+  ): void {
+    group.position.set(
+      basePos.x + adj.x * PIXEL_SIZE,
+      basePos.y + adj.y * PIXEL_SIZE,
+      basePos.z + adj.z * PIXEL_SIZE,
+    );
+    group.scale.setScalar(adj.scale);
+    group.rotation.set(
+      THREE.MathUtils.degToRad(adj.rotX),
+      THREE.MathUtils.degToRad(adj.rotY),
+      THREE.MathUtils.degToRad(adj.rotZ),
+    );
   }
 
   setProps(next: AvatarPropsConfig): void {
+    const nextFace: FacePropId = next.face ?? 'none';
+    const transforms = sanitizePropsTransforms(next.transforms);
+
     if (next.head !== this.config.head) {
       this.rebuildHeadProp(next.head);
+    }
+    if (nextFace !== (this.config.face ?? 'none')) {
+      this.rebuildFaceProp(nextFace);
     }
     if (next.back !== this.config.back) {
       this.rebuildBackProp(next.back);
@@ -281,7 +457,62 @@ export class VoxelPropsManager {
     if (next.hand !== this.config.hand) {
       this.rebuildHandProp(next.hand);
     }
-    this.config = { ...next };
+
+    this.applyGroupTransform(this.headGroup, BASE_HEAD_POS, transforms.head);
+    this.applyGroupTransform(this.faceGroup, BASE_FACE_POS, transforms.face);
+    this.applyGroupTransform(this.backGroup, BASE_BACK_POS, transforms.back);
+    this.applyGroupTransform(this.handGroup, BASE_HAND_POS, transforms.hand);
+
+    this.config = {
+      head: next.head,
+      face: nextFace,
+      back: next.back,
+      hand: next.hand,
+      transforms,
+    };
+  }
+
+  private rebuildFaceProp(id: FacePropId): void {
+    if (this.faceFrameMesh) {
+      this.faceGroup.remove(this.faceFrameMesh);
+      this.faceFrameMesh.geometry.dispose();
+      this.faceFrameMesh = null;
+    }
+    if (this.faceLensMesh) {
+      this.faceGroup.remove(this.faceLensMesh);
+      this.faceLensMesh.geometry.dispose();
+      this.faceLensMesh = null;
+    }
+    if (id === 'none') return;
+
+    let frameGeo: THREE.BufferGeometry;
+    let lensGeo: THREE.BufferGeometry | null = null;
+    if (id === 'classic-glasses') {
+      frameGeo = buildClassicGlassesFrameGeometry();
+      lensGeo = buildClassicGlassesLensGeometry();
+    } else if (id === 'round-glasses') {
+      frameGeo = buildRoundGlassesFrameGeometry();
+      lensGeo = buildRoundGlassesLensGeometry();
+    } else {
+      frameGeo = buildPixelShadesGeometry();
+    }
+
+    const frameMesh = new THREE.Mesh(frameGeo, this.material);
+    frameMesh.name = `faceProp_${id}_frame`;
+    frameMesh.castShadow = true;
+    frameMesh.receiveShadow = true;
+    this.faceFrameMesh = frameMesh;
+    this.faceGroup.add(frameMesh);
+
+    if (lensGeo) {
+      const lensMesh = new THREE.Mesh(lensGeo, this.glassLensMaterial);
+      lensMesh.name = `faceProp_${id}_lens`;
+      lensMesh.castShadow = false;
+      lensMesh.receiveShadow = false;
+      lensMesh.renderOrder = 2;
+      this.faceLensMesh = lensMesh;
+      this.faceGroup.add(lensMesh);
+    }
   }
 
   private rebuildHeadProp(id: HeadPropId): void {
@@ -437,8 +668,10 @@ export class VoxelPropsManager {
 
   dispose(): void {
     this.rebuildHeadProp('none');
+    this.rebuildFaceProp('none');
     this.rebuildBackProp('none');
     this.rebuildHandProp('none');
     this.haloMaterial.dispose();
+    this.glassLensMaterial.dispose();
   }
 }

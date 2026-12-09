@@ -1,15 +1,35 @@
-import { useRef } from 'react';
+import { useState, useRef } from 'react';
 import {
   AlertCircle,
   ChevronLeft,
+  Eye,
   Grid2x2,
   Layers,
   PersonStanding,
+  RotateCcw,
+  SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_PUPIL_SCALE,
+  PUPIL_SCALE_MAX,
+  PUPIL_SCALE_MIN,
+} from '../../engine/faceRigMath';
+import {
+  PROP_OFFSET_MAX,
+  PROP_OFFSET_MIN,
+  PROP_ROT_MAX,
+  PROP_ROT_MIN,
+  PROP_SCALE_MAX,
+  PROP_SCALE_MIN,
+  createDefaultPropTransform,
+  isDefaultPropTransform,
+  type PropSlotKey,
+} from '../../engine/propAdjustMath';
 import type {
   BackPropId,
+  FacePropId,
   HandPropId,
   HeadPropId,
   OuterLayerPartKey,
@@ -23,6 +43,13 @@ const HEAD_PROPS: { id: HeadPropId; label: string }[] = [
   { id: 'cat-ears', label: 'Cat Ears' },
 ];
 
+const FACE_PROPS: { id: FacePropId; label: string }[] = [
+  { id: 'none', label: 'None' },
+  { id: 'classic-glasses', label: 'Classic' },
+  { id: 'round-glasses', label: 'Round' },
+  { id: 'pixel-shades', label: 'Shades' },
+];
+
 const BACK_PROPS: { id: BackPropId; label: string }[] = [
   { id: 'none', label: 'None' },
   { id: 'cape', label: 'Cape' },
@@ -33,6 +60,13 @@ const HAND_PROPS: { id: HandPropId; label: string }[] = [
   { id: 'none', label: 'None' },
   { id: 'diamond-sword', label: 'Sword' },
   { id: 'studio-mic', label: 'Mic' },
+];
+
+const PROP_SLOT_LABELS: { slot: PropSlotKey; label: string }[] = [
+  { slot: 'head', label: 'Head' },
+  { slot: 'face', label: 'Glasses' },
+  { slot: 'back', label: 'Back' },
+  { slot: 'hand', label: 'Hand' },
 ];
 
 const OUTER_LAYER_LABELS: { key: OuterLayerPartKey; label: string }[] = [
@@ -58,6 +92,7 @@ export function LeftDock() {
   const isUploading = useStudioStore((s) => s.isUploading);
   const leftDockOpen = useStudioStore((s) => s.leftDockOpen);
   const props = useStudioStore((s) => s.props);
+  const faceMap = useStudioStore((s) => s.faceMap);
 
   const selectPresetSkin = useStudioStore((s) => s.selectPresetSkin);
   const uploadSkinFile = useStudioStore((s) => s.uploadSkinFile);
@@ -70,12 +105,34 @@ export function LeftDock() {
   const setLeftDockOpen = useStudioStore((s) => s.setLeftDockOpen);
   const setFaceMapperOpen = useStudioStore((s) => s.setFaceMapperOpen);
   const setPoseEditorOpen = useStudioStore((s) => s.setPoseEditorOpen);
+  const setPupilScale = useStudioStore((s) => s.setPupilScale);
+  const setPupilAutoAdapt = useStudioStore((s) => s.setPupilAutoAdapt);
   const setHeadProp = useStudioStore((s) => s.setHeadProp);
+  const setFaceProp = useStudioStore((s) => s.setFaceProp);
   const setBackProp = useStudioStore((s) => s.setBackProp);
   const setHandProp = useStudioStore((s) => s.setHandProp);
+  const updatePropTransform = useStudioStore((s) => s.updatePropTransform);
+  const resetPropTransform = useStudioStore((s) => s.resetPropTransform);
   const resetProps = useStudioStore((s) => s.resetProps);
 
+  const [adjustSlot, setAdjustSlot] = useState<PropSlotKey>('face');
+  const [adjustOpen, setAdjustOpen] = useState(true);
+
   if (!leftDockOpen) return null;
+
+  const equippedSlots: PropSlotKey[] = [];
+  if (props.head !== 'none') equippedSlots.push('head');
+  if ((props.face ?? 'none') !== 'none') equippedSlots.push('face');
+  if (props.back !== 'none') equippedSlots.push('back');
+  if (props.hand !== 'none') equippedSlots.push('hand');
+
+  const activeAdjustSlot: PropSlotKey = equippedSlots.includes(adjustSlot)
+    ? adjustSlot
+    : equippedSlots[0] ?? 'face';
+  const activeSlotTransform =
+    props.transforms?.[activeAdjustSlot] ?? createDefaultPropTransform();
+  const pupilScale = faceMap.pupilScale ?? DEFAULT_PUPIL_SCALE;
+  const pupilAutoAdapt = faceMap.pupilAutoAdapt !== false;
 
   const allVisible = Object.values(outerLayers).every(Boolean);
 
@@ -320,13 +377,13 @@ export function LeftDock() {
 
         <div className="h-px bg-white/[0.07]" />
 
-        {/* Phase 4: 3D Voxel Accessories & Cape Physics */}
+        {/* Phase 4: Adjustable 3D Voxel Accessories, Glasses & Cape Physics */}
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-300">
               3D Accessories
             </span>
-            {(props.head !== 'none' || props.back !== 'none' || props.hand !== 'none') && (
+            {equippedSlots.length > 0 && (
               <button
                 type="button"
                 onClick={resetProps}
@@ -346,7 +403,39 @@ export function LeftDock() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setHeadProp(item.id)}
+                    data-testid={`head-prop-${item.id}`}
+                    onClick={() => {
+                      setHeadProp(item.id);
+                      if (item.id !== 'none') setAdjustSlot('head');
+                    }}
+                    aria-pressed={active}
+                    className={`rounded-md border px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                      active
+                        ? 'border-amber-400/55 bg-amber-500/14 text-amber-200'
+                        : 'border-white/[0.06] bg-[#181c26] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1 block text-[11px] text-slate-400">Glasses</span>
+            <div className="grid grid-cols-4 gap-1" role="group" aria-label="Glasses accessory">
+              {FACE_PROPS.map((item) => {
+                const active = (props.face ?? 'none') === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`face-prop-${item.id}`}
+                    onClick={() => {
+                      setFaceProp(item.id);
+                      if (item.id !== 'none') setAdjustSlot('face');
+                    }}
                     aria-pressed={active}
                     className={`rounded-md border px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
                       active
@@ -370,7 +459,11 @@ export function LeftDock() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setBackProp(item.id)}
+                    data-testid={`back-prop-${item.id}`}
+                    onClick={() => {
+                      setBackProp(item.id);
+                      if (item.id !== 'none') setAdjustSlot('back');
+                    }}
                     aria-pressed={active}
                     className={`rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
                       active
@@ -394,7 +487,11 @@ export function LeftDock() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setHandProp(item.id)}
+                    data-testid={`hand-prop-${item.id}`}
+                    onClick={() => {
+                      setHandProp(item.id);
+                      if (item.id !== 'none') setAdjustSlot('hand');
+                    }}
                     aria-pressed={active}
                     className={`rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
                       active
@@ -407,6 +504,231 @@ export function LeftDock() {
                 );
               })}
             </div>
+          </div>
+
+          {/* Per-Slot Adjustable Transform Controls (shown when any accessory is equipped) */}
+          {equippedSlots.length > 0 && (
+            <div
+              data-testid="accessory-adjust-panel"
+              className="mt-1 rounded-lg border border-white/[0.08] bg-[#10131c] p-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAdjustOpen((v) => !v)}
+                  aria-expanded={adjustOpen}
+                  className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200 hover:text-amber-200"
+                >
+                  <SlidersHorizontal className="h-3 w-3 text-amber-400" aria-hidden="true" />
+                  <span>Adjust Fit</span>
+                </button>
+                {!isDefaultPropTransform(activeSlotTransform) && (
+                  <button
+                    type="button"
+                    data-testid="reset-accessory-transform"
+                    onClick={() => resetPropTransform(activeAdjustSlot)}
+                    className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-amber-200"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              {adjustOpen && (
+                <div className="mt-2 flex flex-col gap-2">
+                  {equippedSlots.length > 1 && (
+                    <div
+                      role="group"
+                      aria-label="Select accessory slot to adjust"
+                      className="grid gap-1 rounded-md bg-[#0b0d14] p-0.5"
+                      style={{
+                        gridTemplateColumns: `repeat(${equippedSlots.length}, minmax(0, 1fr))`,
+                      }}
+                    >
+                      {PROP_SLOT_LABELS.filter((item) =>
+                        equippedSlots.includes(item.slot),
+                      ).map((item) => {
+                        const selected = activeAdjustSlot === item.slot;
+                        return (
+                          <button
+                            key={item.slot}
+                            type="button"
+                            data-testid={`adjust-slot-${item.slot}`}
+                            onClick={() => setAdjustSlot(item.slot)}
+                            aria-pressed={selected}
+                            className={`rounded px-1.5 py-1 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                              selected
+                                ? 'bg-amber-500/20 text-amber-200'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Scale */}
+                  <div>
+                    <div className="mb-0.5 flex items-center justify-between text-[10px]">
+                      <label htmlFor="prop-adj-scale" className="text-slate-400">
+                        Scale
+                      </label>
+                      <span className="font-mono tabular-nums text-slate-300">
+                        {Math.round(activeSlotTransform.scale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="prop-adj-scale"
+                      data-testid="prop-adj-scale"
+                      type="range"
+                      min={PROP_SCALE_MIN}
+                      max={PROP_SCALE_MAX}
+                      step={0.02}
+                      value={activeSlotTransform.scale}
+                      onChange={(e) =>
+                        updatePropTransform(activeAdjustSlot, {
+                          scale: parseFloat(e.target.value),
+                        })
+                      }
+                      className="studio-slider"
+                    />
+                  </div>
+
+                  {/* X / Y / Z Offsets */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { key: 'x', label: 'X', aria: 'Position X' },
+                        { key: 'y', label: 'Y', aria: 'Position Y' },
+                        { key: 'z', label: 'Z', aria: 'Position Z' },
+                      ] as const
+                    ).map(({ key, label, aria }) => (
+                      <div key={key}>
+                        <div className="mb-0.5 flex items-center justify-between text-[10px]">
+                          <label htmlFor={`prop-adj-${key}`} className="text-slate-400">
+                            {label}
+                          </label>
+                          <span className="font-mono tabular-nums text-slate-300">
+                            {activeSlotTransform[key] >= 0 ? '+' : ''}
+                            {activeSlotTransform[key].toFixed(1)}
+                          </span>
+                        </div>
+                        <input
+                          id={`prop-adj-${key}`}
+                          data-testid={`prop-adj-${key}`}
+                          aria-label={aria}
+                          type="range"
+                          min={PROP_OFFSET_MIN}
+                          max={PROP_OFFSET_MAX}
+                          step={0.1}
+                          value={activeSlotTransform[key]}
+                          onChange={(e) =>
+                            updatePropTransform(activeAdjustSlot, {
+                              [key]: parseFloat(e.target.value),
+                            })
+                          }
+                          className="studio-slider"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Tilt / Turn / Roll */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { key: 'rotX', label: 'Tilt' },
+                        { key: 'rotY', label: 'Turn' },
+                        { key: 'rotZ', label: 'Roll' },
+                      ] as const
+                    ).map(({ key, label }) => (
+                      <div key={key}>
+                        <div className="mb-0.5 flex items-center justify-between text-[10px]">
+                          <label htmlFor={`prop-adj-${key}`} className="text-slate-400">
+                            {label}
+                          </label>
+                          <span className="font-mono tabular-nums text-slate-300">
+                            {activeSlotTransform[key]}°
+                          </span>
+                        </div>
+                        <input
+                          id={`prop-adj-${key}`}
+                          data-testid={`prop-adj-${key}`}
+                          type="range"
+                          min={PROP_ROT_MIN}
+                          max={PROP_ROT_MAX}
+                          step={1}
+                          value={activeSlotTransform[key]}
+                          onChange={(e) =>
+                            updatePropTransform(activeAdjustSlot, {
+                              [key]: parseFloat(e.target.value),
+                            })
+                          }
+                          className="studio-slider"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <div className="h-px bg-white/[0.07]" />
+
+        {/* Pupil Size & Adaptive Dilation */}
+        <section className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="left-pupil-size-slider"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-300"
+            >
+              <Eye className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Pupil Size
+            </label>
+            <span className="font-mono text-[11px] tabular-nums text-slate-300">
+              {Math.round(pupilScale * 100)}%
+            </span>
+          </div>
+          <input
+            id="left-pupil-size-slider"
+            data-testid="pupil-size-slider"
+            type="range"
+            min={PUPIL_SCALE_MIN}
+            max={PUPIL_SCALE_MAX}
+            step={0.02}
+            value={pupilScale}
+            onChange={(e) => setPupilScale(parseFloat(e.target.value))}
+            className="studio-slider"
+          />
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="left-pupil-auto-adapt"
+              className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300"
+            >
+              <input
+                id="left-pupil-auto-adapt"
+                data-testid="pupil-auto-adapt-toggle"
+                type="checkbox"
+                checked={pupilAutoAdapt}
+                onChange={(e) => setPupilAutoAdapt(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-amber-400"
+              />
+              <span>Auto-adapt with expressions</span>
+            </label>
+            {Math.abs(pupilScale - DEFAULT_PUPIL_SCALE) > 0.01 && (
+              <button
+                type="button"
+                onClick={() => setPupilScale(DEFAULT_PUPIL_SCALE)}
+                className="text-[11px] text-slate-400 hover:text-amber-200"
+              >
+                Reset
+              </button>
+            )}
           </div>
         </section>
 

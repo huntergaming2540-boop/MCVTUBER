@@ -131,7 +131,12 @@ ipcMain.on('window:set-transparent-stream', (_event, enabled) => {
   mainWindow.setHasShadow(!active);
 });
 
+// Keep Electron desktop memory lean alongside OBS / TikTok Live Studio
+app.commandLine.appendSwitch('disable-http-cache');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512');
+
 app.whenReady().then(() => {
+  void session.defaultSession.clearCache().catch(() => {});
   void createMainWindow();
 
   app.on('activate', () => {

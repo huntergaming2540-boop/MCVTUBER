@@ -356,6 +356,7 @@ export class MinecraftAvatarRig {
     // 6. 3D Voxel Accessories parented to exact articulated bones (Hand prop follows elbow!)
     this.propsManager = new VoxelPropsManager(this.outerMaterial);
     this.head.add(this.propsManager.headGroup);
+    this.head.add(this.propsManager.faceGroup);
     this.upperTorso.add(this.propsManager.backGroup);
     this.rightForearm.add(this.propsManager.handGroup);
 

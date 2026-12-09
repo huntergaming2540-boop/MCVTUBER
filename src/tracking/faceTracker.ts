@@ -3,6 +3,12 @@ import {
   createNeutralBlendshapes,
   type FaceBlendshapes,
 } from '../engine/faceRigMath';
+import {
+  DEFAULT_FPS_LIMIT,
+  getTrackingIntervalMs,
+  getWebcamVideoConstraints,
+  type FpsLimit,
+} from '../engine/performanceMath';
 import { AudioLipSyncEngine } from './audioLipSync';
 import {
   createNeutralBodyPose,
@@ -176,11 +182,14 @@ export class LiveTrackingController {
   private bodyLoading = false;
   private rafId = 0;
   private lastVideoTime = -1;
+  private lastAiDetectMs = 0;
   private lastLoopMs = 0;
   private lastTelemetryMs = 0;
   private fpsSamples = 0;
   private fpsWindowStart = 0;
   private measuredFps = 0;
+  private fpsLimit: FpsLimit = DEFAULT_FPS_LIMIT;
+  private lowRamMode = false;
 
   private frameListeners = new Set<FrameListener>();
   private telemetryListeners = new Set<TelemetryListener>();
@@ -217,6 +226,19 @@ export class LiveTrackingController {
     }
   }
 
+  setPerformanceConfig(fpsLimit: FpsLimit, lowRamMode: boolean): void {
+    this.fpsLimit = fpsLimit;
+    this.lowRamMode = lowRamMode;
+  }
+
+  private releasePoseLandmarker(): void {
+    if (this.poseLandmarker) {
+      this.poseLandmarker.close();
+      this.poseLandmarker = null;
+    }
+    this.bodyLoading = false;
+  }
+
   updateSettings(next: TrackingSettings): void {
     const smoothingChanged = next.smoothing !== this.settings.smoothing;
     const modeChanged = next.trackingMode !== this.settings.trackingMode;
@@ -228,6 +250,8 @@ export class LiveTrackingController {
       if (next.trackingMode === 'head-only') {
         this.bodyDetected = false;
         this.currentBodyPose = createNeutralBodyPose();
+        // Free PoseLandmarker WASM/GPU memory immediately when switching back to Head Only
+        this.releasePoseLandmarker();
         this.emitFrame(0);
         this.emitTelemetry(0);
       } else if (this.webcamActive) {
@@ -358,12 +382,7 @@ export class LiveTrackingController {
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 30, max: 60 },
-          facingMode: 'user',
-        },
+        video: getWebcamVideoConstraints(this.fpsLimit, this.lowRamMode),
         audio: false,
       });
     } catch (err) {
@@ -475,6 +494,13 @@ export class LiveTrackingController {
       this.webcamStream = null;
     }
 
+    // Free heavy Pose AI memory whenever webcam stops; in Low-RAM Mode also release Face AI
+    this.releasePoseLandmarker();
+    if (this.lowRamMode && this.landmarker) {
+      this.landmarker.close();
+      this.landmarker = null;
+    }
+
     this.currentPose = createZeroHeadPose();
     this.currentBodyPose = createNeutralBodyPose();
     if (!this.audioEngine.isActive()) {
@@ -527,14 +553,17 @@ export class LiveTrackingController {
 
     const audioLevel = this.audioEngine.sampleLevel(dtSec);
 
+    const aiIntervalMs = getTrackingIntervalMs(this.fpsLimit, this.lowRamMode);
     if (
       this.webcamActive &&
       this.landmarker &&
       this.videoEl &&
       this.videoEl.readyState >= 2 &&
-      this.videoEl.currentTime !== this.lastVideoTime
+      this.videoEl.currentTime !== this.lastVideoTime &&
+      nowMs - this.lastAiDetectMs >= aiIntervalMs
     ) {
       this.lastVideoTime = this.videoEl.currentTime;
+      this.lastAiDetectMs = nowMs;
       this.fpsSamples++;
       if (nowMs - this.fpsWindowStart >= 600) {
         this.measuredFps = Math.round(

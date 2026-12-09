@@ -29,6 +29,8 @@ export const LIGHTING_PRESETS: LightingPresetMeta[] = [
       exposure: 1.08,
       bloomStrength: 0.14,
       celShading: 0,
+      shadowSoftness: 0.48,
+      contactShadowIntensity: 0.68,
     },
   },
   {
@@ -51,6 +53,8 @@ export const LIGHTING_PRESETS: LightingPresetMeta[] = [
       exposure: 1.12,
       bloomStrength: 0.34,
       celShading: 0,
+      shadowSoftness: 0.35,
+      contactShadowIntensity: 0.78,
     },
   },
   {
@@ -73,6 +77,8 @@ export const LIGHTING_PRESETS: LightingPresetMeta[] = [
       exposure: 1.06,
       bloomStrength: 0.22,
       celShading: 0,
+      shadowSoftness: 0.68,
+      contactShadowIntensity: 0.62,
     },
   },
   {
@@ -95,6 +101,8 @@ export const LIGHTING_PRESETS: LightingPresetMeta[] = [
       exposure: 1.08,
       bloomStrength: 0.16,
       celShading: 1.0,
+      shadowSoftness: 0.12,
+      contactShadowIntensity: 0.82,
     },
   },
 ];

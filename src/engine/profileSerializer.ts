@@ -1,9 +1,17 @@
+import { sanitizePupilScale } from './faceRigMath';
 import { getLightingPreset } from './lightingPresets';
+import { sanitizeFpsLimit, type FpsLimit } from './performanceMath';
+import { sanitizePropsTransforms } from './propAdjustMath';
+import {
+  clampContactShadowIntensity,
+  clampShadowSoftness,
+} from './shadowMath';
 import type {
   AvatarPropsConfig,
   BackPropId,
   FaceFeatureMap,
   FaceFeatureRole,
+  FacePropId,
   HandPropId,
   HeadPropId,
   LightingConfig,
@@ -15,6 +23,12 @@ const STORAGE_KEY_FACE_MAPS = 'blockrig:faceMaps:v1';
 const STORAGE_KEY_WORKSPACE = 'blockrig:workspace:v1';
 
 const VALID_HEAD_PROPS = new Set<HeadPropId>(['none', 'crown', 'halo', 'cat-ears']);
+const VALID_FACE_PROPS = new Set<FacePropId>([
+  'none',
+  'classic-glasses',
+  'round-glasses',
+  'pixel-shades',
+]);
 const VALID_BACK_PROPS = new Set<BackPropId>(['none', 'cape', 'wings']);
 const VALID_HAND_PROPS = new Set<HandPropId>(['none', 'diamond-sword', 'studio-mic']);
 
@@ -45,6 +59,8 @@ export interface BlockRigProfileV1 {
 export interface SavedWorkspacePrefs {
   props: AvatarPropsConfig;
   extrusionDepth: number;
+  fpsLimit?: FpsLimit;
+  lowRamMode?: boolean;
 }
 
 export function sanitizePropsConfig(candidate: unknown): AvatarPropsConfig {
@@ -56,12 +72,16 @@ export function sanitizePropsConfig(candidate: unknown): AvatarPropsConfig {
     head: VALID_HEAD_PROPS.has(raw.head as HeadPropId)
       ? (raw.head as HeadPropId)
       : 'none',
+    face: VALID_FACE_PROPS.has(raw.face as FacePropId)
+      ? (raw.face as FacePropId)
+      : 'none',
     back: VALID_BACK_PROPS.has(raw.back as BackPropId)
       ? (raw.back as BackPropId)
       : 'none',
     hand: VALID_HAND_PROPS.has(raw.hand as HandPropId)
       ? (raw.hand as HandPropId)
       : 'none',
+    transforms: sanitizePropsTransforms(raw.transforms),
   };
 }
 
@@ -85,6 +105,8 @@ export function loadWorkspacePrefs(): SavedWorkspacePrefs | null {
     return {
       props: sanitizePropsConfig(obj.props),
       extrusionDepth: Math.max(0.4, Math.min(1.0, rawDepth)),
+      fpsLimit: sanitizeFpsLimit(obj.fpsLimit),
+      lowRamMode: Boolean(obj.lowRamMode),
     };
   } catch {
     return null;
@@ -122,6 +144,8 @@ export function saveFaceMapToStorage(skinId: string, faceMap: FaceFeatureMap): v
       grid: [...faceMap.grid],
       eyelidColor: faceMap.eyelidColor,
       mouthInteriorColor: faceMap.mouthInteriorColor,
+      pupilScale: sanitizePupilScale(faceMap.pupilScale),
+      pupilAutoAdapt: faceMap.pupilAutoAdapt !== false,
     };
     window.localStorage.setItem(STORAGE_KEY_FACE_MAPS, JSON.stringify(map));
   } catch {
@@ -142,6 +166,8 @@ export function loadFaceMapFromStorage(skinId: string): FaceFeatureMap | null {
         grid: [...candidate.grid],
         eyelidColor: candidate.eyelidColor,
         mouthInteriorColor: candidate.mouthInteriorColor,
+        pupilScale: sanitizePupilScale(candidate.pupilScale),
+        pupilAutoAdapt: candidate.pupilAutoAdapt !== false,
       };
     }
     return null;
@@ -204,6 +230,12 @@ export function parseProfileJson(rawJson: string): BlockRigProfileV1 {
   const lighting: LightingConfig = {
     ...defaultLighting,
     ...rawLighting,
+    shadowSoftness: clampShadowSoftness(
+      rawLighting.shadowSoftness ?? defaultLighting.shadowSoftness,
+    ),
+    contactShadowIntensity: clampContactShadowIntensity(
+      rawLighting.contactShadowIntensity ?? defaultLighting.contactShadowIntensity,
+    ),
   };
 
   return {
@@ -218,6 +250,8 @@ export function parseProfileJson(rawJson: string): BlockRigProfileV1 {
       grid: [...obj.faceMap.grid],
       eyelidColor: obj.faceMap.eyelidColor,
       mouthInteriorColor: obj.faceMap.mouthInteriorColor,
+      pupilScale: sanitizePupilScale(obj.faceMap.pupilScale),
+      pupilAutoAdapt: obj.faceMap.pupilAutoAdapt !== false,
     },
     lighting,
     props: sanitizePropsConfig(obj.props),

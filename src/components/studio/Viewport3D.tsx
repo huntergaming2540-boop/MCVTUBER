@@ -32,6 +32,8 @@ export function Viewport3D() {
   const backgroundMode = useStudioStore((s) => s.backgroundMode);
   const customBgColor = useStudioStore((s) => s.customBgColor);
   const streamMode = useStudioStore((s) => s.streamMode);
+  const fpsLimit = useStudioStore((s) => s.fpsLimit);
+  const lowRamMode = useStudioStore((s) => s.lowRamMode);
   const cameraPreset = useStudioStore((s) => s.cameraPreset);
   const cameraPresetVersion = useStudioStore((s) => s.cameraPresetVersion);
   const idleEnabled = useStudioStore((s) => s.idleEnabled);
@@ -110,6 +112,10 @@ export function Viewport3D() {
     controller.setParticleEffect(
       initialState.particleEffect,
       initialState.particleIntensity,
+    );
+    controller.setPerformanceConfig(
+      initialState.fpsLimit,
+      initialState.lowRamMode,
     );
     controller.setIdleEnabled(initialState.idleEnabled);
     controller.start();
@@ -198,6 +204,11 @@ export function Viewport3D() {
   useEffect(() => {
     controllerRef.current?.setBackground(backgroundMode, customBgColor, streamMode);
   }, [backgroundMode, customBgColor, streamMode]);
+
+  // FPS Limiter & Low-RAM Mode updates
+  useEffect(() => {
+    controllerRef.current?.setPerformanceConfig(fpsLimit, lowRamMode);
+  }, [fpsLimit, lowRamMode]);
 
   // Ambient Sparks & Celebratory Confetti Particle Effects
   useEffect(() => {
@@ -362,6 +373,13 @@ export function Viewport3D() {
       data-world-prop={equipment.worldProp.assetId ?? ''}
       data-tracking-mode={trackingMode}
       data-particle-effect={particleEffect}
+      data-fps-limit={String(fpsLimit)}
+      data-low-ram={String(lowRamMode)}
+      data-shadow-softness={lighting.shadowSoftness.toFixed(2)}
+      data-contact-shadow={lighting.contactShadowIntensity.toFixed(2)}
+      data-pupil-scale={(faceMap.pupilScale ?? 1).toFixed(2)}
+      data-pupil-auto-adapt={String(faceMap.pupilAutoAdapt !== false)}
+      data-face-prop={props.face ?? 'none'}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

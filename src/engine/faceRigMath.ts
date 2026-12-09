@@ -236,32 +236,77 @@ export function compositeBaseFaceRgba(
   return out;
 }
 
+export const DEFAULT_PUPIL_SCALE = 1.0;
+export const PUPIL_SCALE_MIN = 0.5;
+export const PUPIL_SCALE_MAX = 1.5;
+
+export function sanitizePupilScale(candidate: unknown): number {
+  if (typeof candidate !== 'number' || !Number.isFinite(candidate)) {
+    return DEFAULT_PUPIL_SCALE;
+  }
+  return Number(Math.max(PUPIL_SCALE_MIN, Math.min(PUPIL_SCALE_MAX, candidate)).toFixed(2));
+}
+
+/**
+ * Computes effective pupil scale combining the user's custom pupil size with optional
+ * expression-reactive pupil dilation/contraction (dilates softly when happy, contracts on shock/focus).
+ */
+export function computeAdaptivePupilScale(
+  baseScale: number,
+  autoAdapt: boolean,
+  shapes: FaceBlendshapes,
+): number {
+  const safeBase = sanitizePupilScale(baseScale);
+  if (!autoAdapt) return safeBase;
+
+  const smileBoost = Math.max(0, Math.min(1, shapes.mouthSmile)) * 0.12;
+  const surpriseTrigger =
+    Math.max(0, Math.min(1, shapes.browInnerUp)) * 0.55 +
+    Math.max(0, Math.min(1, shapes.jawOpen)) * 0.45;
+  const surpriseShrink = surpriseTrigger * 0.14;
+  const focusTrigger = Math.max(
+    Math.max(0, Math.min(1, shapes.browDownLeft)),
+    Math.max(0, Math.min(1, shapes.browDownRight)),
+  );
+  const focusShrink = focusTrigger * 0.09;
+
+  const multiplier = 1 + smileBoost - surpriseShrink - focusShrink;
+  return Number(Math.max(0.42, Math.min(1.58, safeBase * multiplier)).toFixed(3));
+}
+
 /**
  * Computes clamped pupil translation (in Minecraft pixel units, +X = character's left / viewer-right, +Y = up)
- * strictly bounded inside the eye's mapped sclera bounds so pupils never float onto the cheeks or forehead.
+ * strictly bounded inside the eye's mapped sclera bounds, adapting automatically to `pupilScale`
+ * so smaller pupils gain smooth travel range and larger pupils never bleed past sclera edges.
  */
 export function evaluatePupilOffset(
   eyeBounds: PixelRectBounds | null,
   pupilBounds: PixelRectBounds | null,
   lookX: number,
   lookY: number,
+  pupilScale = 1.0,
 ): { dx: number; dy: number } {
   if (!eyeBounds || !pupilBounds) return { dx: 0, dy: 0 };
 
   const clampedLookX = Math.max(-1, Math.min(1, lookX));
   const clampedLookY = Math.max(-1, Math.min(1, lookY));
+  const safeScale = Math.max(0.42, Math.min(1.58, pupilScale));
 
-  // Exact pixel travel room inside the sclera bounding rectangle
-  const roomLeft = pupilBounds.minX - eyeBounds.minX; // travel toward -X (viewer-left)
-  const roomRight = eyeBounds.maxX - pupilBounds.maxX; // travel toward +X (viewer-right)
-  const roomUp = pupilBounds.minY - eyeBounds.minY; // travel toward +Y (top of face)
-  const roomDown = eyeBounds.maxY - pupilBounds.maxY; // travel toward -Y (bottom of face)
+  const halfW = pupilBounds.width * 0.5 * safeScale;
+  const halfH = pupilBounds.height * 0.5 * safeScale;
 
-  // Allow subtle 0.22px micro-shift even on 1px-tall eyes so vertical gaze still feels alive without escaping sclera
-  const maxNegX = Math.max(roomLeft, 0.18);
-  const maxPosX = Math.max(roomRight, 0.18);
-  const maxPosY = Math.max(roomUp, 0.18);
-  const maxNegY = Math.max(roomDown, 0.18);
+  // Exact pixel travel room inside the sclera bounding rectangle accounting for scaled pupil bounds
+  const roomLeft = Math.max(0, pupilBounds.centerX - halfW - eyeBounds.minX);
+  const roomRight = Math.max(0, eyeBounds.maxX + 1 - (pupilBounds.centerX + halfW));
+  const roomUp = Math.max(0, pupilBounds.centerY - halfH - eyeBounds.minY);
+  const roomDown = Math.max(0, eyeBounds.maxY + 1 - (pupilBounds.centerY + halfH));
+
+  // Allow subtle micro-shift even on 1px-tall eyes (scaled down smoothly when pupils are enlarged)
+  const microShift = safeScale > 1.0 ? Math.max(0.08, 0.18 / safeScale) : 0.18;
+  const maxNegX = Math.max(roomLeft, microShift);
+  const maxPosX = Math.max(roomRight, microShift);
+  const maxPosY = Math.max(roomUp, microShift);
+  const maxNegY = Math.max(roomDown, microShift);
 
   const dx = clampedLookX >= 0 ? clampedLookX * maxPosX : clampedLookX * maxNegX;
   const dy = clampedLookY >= 0 ? clampedLookY * maxPosY : clampedLookY * maxNegY;

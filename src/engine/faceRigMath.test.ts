@@ -154,7 +154,11 @@ describe('Phase 2 Face Rigging Math, Auto-Detect & Profile Serialization', () =>
     assert.equal(parsed.modelType, 'slim');
     assert.equal(parsed.extrusionDepth, 0.75);
     assert.equal(parsed.outerLayers.leftSleeve, false);
-    assert.deepEqual(parsed.faceMap, map);
+    assert.deepEqual(parsed.faceMap, {
+      ...map,
+      pupilScale: 1,
+      pupilAutoAdapt: true,
+    });
     assert.equal(parsed.lighting.presetId, 'cyber-neon');
 
     assert.throws(() => parseProfileJson('{not json'), /Invalid JSON/);

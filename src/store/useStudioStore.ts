@@ -1,11 +1,26 @@
 import { create } from 'zustand';
 import { smartAutoDetectFaceMap } from '../engine/faceAutoDetect';
 import {
+  DEFAULT_PUPIL_SCALE,
   createNeutralBlendshapes,
   getMirroredRole,
+  sanitizePupilScale,
   type FaceBlendshapes,
 } from '../engine/faceRigMath';
 import { getLightingPreset } from '../engine/lightingPresets';
+import {
+  DEFAULT_FPS_LIMIT,
+  sanitizeFpsLimit,
+  type FpsLimit,
+} from '../engine/performanceMath';
+import {
+  createDefaultPropTransform,
+  createDefaultPropsTransforms,
+  sanitizePropTransform,
+  sanitizePropsTransforms,
+  type PropSlotKey,
+  type PropTransformAdjustment,
+} from '../engine/propAdjustMath';
 import {
   ARMOR_SLOT_ORDER,
   clampOffsetTransform,
@@ -67,6 +82,7 @@ import type {
   EmoteId,
   FaceFeatureMap,
   FaceFeatureRole,
+  FacePropId,
   HandPropId,
   HeadPropId,
   LightingConfig,
@@ -153,10 +169,12 @@ export interface StudioState {
   particleIntensity: number;
   particleBurstVersion: number;
 
-  // Background & OBS Stream Mode
+  // Background, Performance & OBS Stream Mode
   backgroundMode: BackgroundMode;
   customBgColor: string;
   streamMode: boolean;
+  fpsLimit: FpsLimit;
+  lowRamMode: boolean;
 
   // Camera & Animation
   cameraPreset: CameraPresetId;
@@ -223,6 +241,8 @@ export interface StudioState {
   paintFaceCell: (x: number, y: number, role: FaceFeatureRole, mirror?: boolean) => void;
   setEyelidColor: (hex: string) => void;
   setMouthInteriorColor: (hex: string) => void;
+  setPupilScale: (scale: number) => void;
+  setPupilAutoAdapt: (enabled: boolean) => void;
   runSmartAutoMap: () => void;
   clearFaceMap: () => void;
   setFaceBlendshape: <K extends keyof FaceBlendshapes>(key: K, value: FaceBlendshapes[K]) => void;
@@ -245,6 +265,8 @@ export interface StudioState {
   setCustomBgColor: (hex: string) => void;
   setStreamMode: (enabled: boolean) => void;
   toggleStreamMode: () => void;
+  setFpsLimit: (limit: FpsLimit) => void;
+  setLowRamMode: (enabled: boolean) => void;
 
   setCameraPreset: (preset: CameraPresetId) => void;
   setIdleEnabled: (enabled: boolean) => void;
@@ -272,8 +294,14 @@ export interface StudioState {
 
   // Phase 4 Props & Capture Actions
   setHeadProp: (prop: HeadPropId) => void;
+  setFaceProp: (prop: FacePropId) => void;
   setBackProp: (prop: BackPropId) => void;
   setHandProp: (prop: HandPropId) => void;
+  updatePropTransform: (
+    slot: PropSlotKey,
+    partial: Partial<PropTransformAdjustment>,
+  ) => void;
+  resetPropTransform: (slot: PropSlotKey) => void;
   resetProps: () => void;
   requestSnapshotPng: (forceTransparent?: boolean) => void;
   requestToggleRecording: () => void;
@@ -330,6 +358,8 @@ function resolveInitialFaceMap(skin: ParsedSkin): FaceFeatureMap {
     grid: [...skin.autoFaceMap.grid],
     eyelidColor: skin.autoFaceMap.eyelidColor,
     mouthInteriorColor: skin.autoFaceMap.mouthInteriorColor,
+    pupilScale: DEFAULT_PUPIL_SCALE,
+    pupilAutoAdapt: true,
   };
 }
 
@@ -337,6 +367,9 @@ const initialDemos = loadDemoSkins();
 const initialSkin = initialDemos[0];
 const initialFaceMap = resolveInitialFaceMap(initialSkin);
 const initialWorkspace = loadWorkspacePrefs();
+const initialFpsLimit: FpsLimit = initialWorkspace?.fpsLimit ?? DEFAULT_FPS_LIMIT;
+const initialLowRamMode: boolean = initialWorkspace?.lowRamMode ?? false;
+studioTrackingController.setPerformanceConfig(initialFpsLimit, initialLowRamMode);
 const initialSavedPose = loadPoseFromStorage();
 const initialPoseData = initialSavedPose ?? clonePoseData(POSE_PRESETS['idle-standing']);
 const initialStarterPack = createStarterResourcePack();
@@ -388,6 +421,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   backgroundMode: 'studio',
   customBgColor: '#1b2234',
   streamMode: false,
+  fpsLimit: initialFpsLimit,
+  lowRamMode: initialLowRamMode,
 
   cameraPreset: 'full-body',
   cameraPresetVersion: 0,
@@ -406,7 +441,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   trackingSettings: { ...DEFAULT_TRACKING_SETTINGS },
   calibratedAt: null,
 
-  props: initialWorkspace?.props ?? { head: 'none', back: 'none', hand: 'none' },
+  props: sanitizePropsConfig(initialWorkspace?.props),
   isRecording: false,
   recordingSeconds: 0,
   captureNotice: null,
@@ -486,7 +521,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setExtrusionDepth: (depth) => {
     const clamped = Math.max(0.4, Math.min(1.0, depth));
-    saveWorkspacePrefs({ props: get().props, extrusionDepth: clamped });
+    const s = get();
+    saveWorkspacePrefs({
+      props: s.props,
+      extrusionDepth: clamped,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
     set({ extrusionDepth: clamped });
   },
 
@@ -563,12 +604,37 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ faceMap: nextMap, lastSavedAt: Date.now() });
   },
 
+  setPupilScale: (scale) => {
+    const state = get();
+    const nextMap: FaceFeatureMap = {
+      ...state.faceMap,
+      pupilScale: sanitizePupilScale(scale),
+    };
+    saveFaceMapToStorage(state.activeSkin.id, nextMap);
+    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+  },
+
+  setPupilAutoAdapt: (enabled) => {
+    const state = get();
+    const nextMap: FaceFeatureMap = {
+      ...state.faceMap,
+      pupilAutoAdapt: enabled,
+    };
+    saveFaceMapToStorage(state.activeSkin.id, nextMap);
+    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+  },
+
   runSmartAutoMap: () => {
     const state = get();
     const detected = smartAutoDetectFaceMap(state.activeSkin.rgba);
-    saveFaceMapToStorage(state.activeSkin.id, detected);
+    const nextMap: FaceFeatureMap = {
+      ...detected,
+      pupilScale: sanitizePupilScale(state.faceMap.pupilScale),
+      pupilAutoAdapt: state.faceMap.pupilAutoAdapt !== false,
+    };
+    saveFaceMapToStorage(state.activeSkin.id, nextMap);
     set({
-      faceMap: detected,
+      faceMap: nextMap,
       lastSavedAt: Date.now(),
       profileMessage: 'Smart Auto-Map applied',
       profileError: null,
@@ -581,6 +647,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       grid: new Array(64).fill('none'),
       eyelidColor: state.faceMap.eyelidColor,
       mouthInteriorColor: state.faceMap.mouthInteriorColor,
+      pupilScale: sanitizePupilScale(state.faceMap.pupilScale),
+      pupilAutoAdapt: state.faceMap.pupilAutoAdapt !== false,
     };
     saveFaceMapToStorage(state.activeSkin.id, cleared);
     set({ faceMap: cleared, lastSavedAt: Date.now() });
@@ -617,9 +685,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         grid: [...s.faceMap.grid],
         eyelidColor: s.faceMap.eyelidColor,
         mouthInteriorColor: s.faceMap.mouthInteriorColor,
+        pupilScale: sanitizePupilScale(s.faceMap.pupilScale),
+        pupilAutoAdapt: s.faceMap.pupilAutoAdapt !== false,
       },
       lighting: { ...s.lighting },
-      props: { ...s.props },
+      props: sanitizePropsConfig(s.props),
     };
     set({ profileMessage: 'Profile JSON exported', profileError: null });
     return serializeProfileToJson(profile);
@@ -633,9 +703,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const skin = await parseSkinFromDataUrl(profile.skinPngDataUrl, profile.skinName);
       saveFaceMapToStorage(skin.id, profile.faceMap);
       const nextProps = sanitizePropsConfig(profile.props);
+      const current = get();
       saveWorkspacePrefs({
         props: nextProps,
         extrusionDepth: profile.extrusionDepth,
+        fpsLimit: current.fpsLimit,
+        lowRamMode: current.lowRamMode,
       });
       set({
         activeSkin: skin,
@@ -684,6 +757,31 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setCustomBgColor: (hex) => set({ customBgColor: hex, backgroundMode: 'custom' }),
   setStreamMode: (enabled) => set({ streamMode: enabled }),
   toggleStreamMode: () => set((state) => ({ streamMode: !state.streamMode })),
+
+  setFpsLimit: (limit) => {
+    const nextFps = sanitizeFpsLimit(limit);
+    const s = get();
+    studioTrackingController.setPerformanceConfig(nextFps, s.lowRamMode);
+    saveWorkspacePrefs({
+      props: s.props,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: nextFps,
+      lowRamMode: s.lowRamMode,
+    });
+    set({ fpsLimit: nextFps });
+  },
+
+  setLowRamMode: (enabled) => {
+    const s = get();
+    studioTrackingController.setPerformanceConfig(s.fpsLimit, enabled);
+    saveWorkspacePrefs({
+      props: s.props,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: enabled,
+    });
+    set({ lowRamMode: enabled });
+  },
 
   setCameraPreset: (preset) =>
     set((state) => ({
@@ -789,26 +887,110 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   clearTrackingError: () => set({ trackingError: null }),
 
   setHeadProp: (head) => {
-    const nextProps: AvatarPropsConfig = { ...get().props, head };
-    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    const s = get();
+    const nextProps: AvatarPropsConfig = { ...s.props, head };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
+    set({ props: nextProps });
+  },
+
+  setFaceProp: (face) => {
+    const s = get();
+    const nextProps: AvatarPropsConfig = { ...s.props, face };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
     set({ props: nextProps });
   },
 
   setBackProp: (back) => {
-    const nextProps: AvatarPropsConfig = { ...get().props, back };
-    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    const s = get();
+    const nextProps: AvatarPropsConfig = { ...s.props, back };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
     set({ props: nextProps });
   },
 
   setHandProp: (hand) => {
-    const nextProps: AvatarPropsConfig = { ...get().props, hand };
-    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    const s = get();
+    const nextProps: AvatarPropsConfig = { ...s.props, hand };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
+    set({ props: nextProps });
+  },
+
+  updatePropTransform: (slot, partial) => {
+    const s = get();
+    const currentTransforms = sanitizePropsTransforms(s.props.transforms);
+    const nextSlotTransform = sanitizePropTransform({
+      ...currentTransforms[slot],
+      ...partial,
+    });
+    const nextProps: AvatarPropsConfig = {
+      ...s.props,
+      transforms: {
+        ...currentTransforms,
+        [slot]: nextSlotTransform,
+      },
+    };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
+    set({ props: nextProps });
+  },
+
+  resetPropTransform: (slot) => {
+    const s = get();
+    const currentTransforms = sanitizePropsTransforms(s.props.transforms);
+    const nextProps: AvatarPropsConfig = {
+      ...s.props,
+      transforms: {
+        ...currentTransforms,
+        [slot]: createDefaultPropTransform(),
+      },
+    };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
     set({ props: nextProps });
   },
 
   resetProps: () => {
-    const nextProps: AvatarPropsConfig = { head: 'none', back: 'none', hand: 'none' };
-    saveWorkspacePrefs({ props: nextProps, extrusionDepth: get().extrusionDepth });
+    const s = get();
+    const nextProps: AvatarPropsConfig = {
+      head: 'none',
+      face: 'none',
+      back: 'none',
+      hand: 'none',
+      transforms: createDefaultPropsTransforms(),
+    };
+    saveWorkspacePrefs({
+      props: nextProps,
+      extrusionDepth: s.extrusionDepth,
+      fpsLimit: s.fpsLimit,
+      lowRamMode: s.lowRamMode,
+    });
     set({ props: nextProps });
   },
 

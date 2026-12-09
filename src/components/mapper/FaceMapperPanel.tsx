@@ -11,7 +11,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { rgbToHex } from '../../engine/faceRigMath';
+import {
+  DEFAULT_PUPIL_SCALE,
+  PUPIL_SCALE_MAX,
+  PUPIL_SCALE_MIN,
+  rgbToHex,
+} from '../../engine/faceRigMath';
 import { getPixelRGBA } from '../../engine/minecraftUVs';
 import type { FaceFeatureRole } from '../../engine/types';
 import {
@@ -123,6 +128,8 @@ export function FaceMapperPanel() {
   const paintFaceCell = useStudioStore((s) => s.paintFaceCell);
   const setEyelidColor = useStudioStore((s) => s.setEyelidColor);
   const setMouthInteriorColor = useStudioStore((s) => s.setMouthInteriorColor);
+  const setPupilScale = useStudioStore((s) => s.setPupilScale);
+  const setPupilAutoAdapt = useStudioStore((s) => s.setPupilAutoAdapt);
   const runSmartAutoMap = useStudioStore((s) => s.runSmartAutoMap);
   const clearFaceMap = useStudioStore((s) => s.clearFaceMap);
   const setFaceBlendshape = useStudioStore((s) => s.setFaceBlendshape);
@@ -482,6 +489,50 @@ export function FaceMapperPanel() {
                   className="h-5 w-6 cursor-pointer rounded border border-white/15 bg-transparent"
                 />
               </span>
+            </label>
+          </div>
+
+          {/* Pupil Size & Expression-Adaptive Dilation */}
+          <div className="mt-2.5 rounded-md border border-white/[0.07] bg-[#181c26] px-2.5 py-2">
+            <div className="mb-1 flex items-center justify-between text-[11px]">
+              <label htmlFor="mapper-pupil-size" className="font-medium text-slate-300">
+                Pupil Size
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="font-mono tabular-nums text-amber-300">
+                  {Math.round((faceMap.pupilScale ?? DEFAULT_PUPIL_SCALE) * 100)}%
+                </span>
+                {Math.abs((faceMap.pupilScale ?? DEFAULT_PUPIL_SCALE) - DEFAULT_PUPIL_SCALE) >
+                  0.01 && (
+                  <button
+                    type="button"
+                    onClick={() => setPupilScale(DEFAULT_PUPIL_SCALE)}
+                    className="text-[10px] text-slate-400 hover:text-slate-100"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              id="mapper-pupil-size"
+              data-testid="mapper-pupil-size-slider"
+              type="range"
+              min={PUPIL_SCALE_MIN}
+              max={PUPIL_SCALE_MAX}
+              step={0.02}
+              value={faceMap.pupilScale ?? DEFAULT_PUPIL_SCALE}
+              onChange={(e) => setPupilScale(parseFloat(e.target.value))}
+              className="studio-slider"
+            />
+            <label className="mt-1.5 flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={faceMap.pupilAutoAdapt !== false}
+                onChange={(e) => setPupilAutoAdapt(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-amber-400"
+              />
+              <span>Auto-adapt pupil size to expressions &amp; gaze</span>
             </label>
           </div>
         </section>

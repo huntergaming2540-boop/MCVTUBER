@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import {
+  DEFAULT_PUPIL_SCALE,
+  computeAdaptivePupilScale,
   createNeutralBlendshapes,
   evaluatePupilOffset,
   extractFaceRigRegions,
   parseHexRgb,
+  sanitizePupilScale,
   type ColoredFacePixel,
   type FaceBlendshapes,
   type FaceRigRegions,
@@ -297,9 +300,12 @@ export class FaceRig3D {
   private targetShapes: FaceBlendshapes = createNeutralBlendshapes();
   private currentShapes: FaceBlendshapes = createNeutralBlendshapes();
 
-  // Living auto-blink & idle micro-gaze timers
+  // Living auto-blink, adaptive pupil sizing & idle micro-gaze timers
   private autoBlinkEnabled = true;
   private idleEnabled = true;
+  private basePupilScale = DEFAULT_PUPIL_SCALE;
+  private pupilAutoAdapt = true;
+  private currentPupilScale = DEFAULT_PUPIL_SCALE;
   private blinkCooldown = 2.4;
   private blinkPhase = 0; // > 0 while blinking
   private gazeTimer = 1.8;
@@ -355,6 +361,13 @@ export class FaceRig3D {
   rebuild(sourceRgba: Uint8ClampedArray, faceMap: FaceFeatureMap): void {
     const regions = extractFaceRigRegions(sourceRgba, faceMap);
     this.regions = regions;
+    this.basePupilScale = sanitizePupilScale(faceMap.pupilScale);
+    this.pupilAutoAdapt = faceMap.pupilAutoAdapt !== false;
+    this.currentPupilScale = computeAdaptivePupilScale(
+      this.basePupilScale,
+      this.pupilAutoAdapt,
+      this.currentShapes,
+    );
 
     // 1. Right Pupil (viewer-left)
     if (regions.rightPupilBounds && regions.rightPupilPixels.length > 0) {
@@ -549,37 +562,54 @@ export class FaceRig3D {
     c.jawOpen = THREE.MathUtils.damp(c.jawOpen, t.jawOpen, kFast, dt);
     c.mouthSmile = THREE.MathUtils.damp(c.mouthSmile, t.mouthSmile, kSmooth, dt);
 
+    const targetPupilScale = computeAdaptivePupilScale(
+      this.basePupilScale,
+      this.pupilAutoAdapt,
+      c,
+    );
+    this.currentPupilScale = THREE.MathUtils.damp(
+      this.currentPupilScale,
+      targetPupilScale,
+      kSmooth,
+      dt,
+    );
+
     this.applyTransforms();
   }
 
   private applyTransforms(): void {
     if (!this.regions) return;
     const c = this.currentShapes;
+    const pupilScale = this.currentPupilScale;
 
-    // Pupils clamped inside sclera bounds
+    // Pupils scaled & clamped inside sclera bounds
     const rOff = evaluatePupilOffset(
       this.regions.rightEyeBounds,
       this.regions.rightPupilBounds,
       c.eyeLookX,
       c.eyeLookY,
+      pupilScale,
     );
     this.rightPupilPivot.position.set(
       this.rightPupilBase.x + rOff.dx * PIXEL_SIZE,
       this.rightPupilBase.y + rOff.dy * PIXEL_SIZE,
       0,
     );
+    this.rightPupilPivot.scale.set(pupilScale, pupilScale, 1);
 
     const lOff = evaluatePupilOffset(
       this.regions.leftEyeBounds,
       this.regions.leftPupilBounds,
       c.eyeLookX,
       c.eyeLookY,
+      pupilScale,
     );
     this.leftPupilPivot.position.set(
       this.leftPupilBase.x + lOff.dx * PIXEL_SIZE,
       this.leftPupilBase.y + lOff.dy * PIXEL_SIZE,
       0,
     );
+    this.leftPupilPivot.scale.set(pupilScale, pupilScale, 1);
 
     // Eyelids scale downward smoothly from top sclera edge
     const rBlink = Math.max(0, Math.min(1, c.eyeBlinkRight));

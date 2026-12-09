@@ -1,3 +1,5 @@
+import type { AvatarPropsTransforms } from './propAdjustMath';
+
 export type ModelType = 'classic' | 'slim';
 
 export type SkinFormat = '64x64' | '64x32-legacy';
@@ -61,6 +63,10 @@ export interface FaceFeatureMap {
   grid: FaceFeatureRole[]; // length 64 (row-major y * 8 + x)
   eyelidColor: string; // sampled hex from face skin tone
   mouthInteriorColor: string;
+  /** Custom pupil size multiplier (0.5..1.5, default 1.0) */
+  pupilScale?: number;
+  /** When true, subtly dilates/contracts pupils with live expressions & gaze bounds */
+  pupilAutoAdapt?: boolean;
 }
 
 export interface ParsedSkin {
@@ -102,6 +108,8 @@ export interface LightingConfig {
   exposure: number;
   bloomStrength: number;
   celShading: number; // 0 = cinematic PBR, 1 = stylized trailer cel-shade
+  shadowSoftness: number; // 0 = crisp voxel shadow, 1 = diffused softbox penumbra
+  contactShadowIntensity: number; // 0 = off, 1 = deep grounded contact occlusion
 }
 
 export type BackgroundMode =
@@ -118,13 +126,16 @@ export type CameraPresetId = 'bust' | 'half-body' | 'full-body';
 export type EmoteId = 'none' | 'wave' | 'jump' | 'nod' | 'cheer';
 
 export type HeadPropId = 'none' | 'crown' | 'halo' | 'cat-ears';
+export type FacePropId = 'none' | 'classic-glasses' | 'round-glasses' | 'pixel-shades';
 export type BackPropId = 'none' | 'cape' | 'wings';
 export type HandPropId = 'none' | 'diamond-sword' | 'studio-mic';
 
 export interface AvatarPropsConfig {
   head: HeadPropId;
+  face?: FacePropId;
   back: BackPropId;
   hand: HandPropId;
+  transforms?: AvatarPropsTransforms;
 }
 
 export interface VoxelMeshData {
