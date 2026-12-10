@@ -3,7 +3,7 @@
   "description": "Minecraft-Skin 3D VTuber Studio",
   "author": "BlockRig Studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
