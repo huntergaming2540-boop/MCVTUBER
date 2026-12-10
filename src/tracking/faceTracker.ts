@@ -12,10 +12,15 @@ import {
 import {
   DEFAULT_FPS_LIMIT,
   getTrackingIntervalMs,
-  getWebcamVideoConstraints,
   type FpsLimit,
 } from '../engine/performanceMath';
 import { AudioLipSyncEngine } from './audioLipSync';
+import {
+  buildCameraVideoConstraints,
+  hasUnpermittedVideoInputs,
+  normalizeCameraDevices,
+  type CameraDeviceOption,
+} from './cameraDeviceMath';
 import {
   createNeutralBodyPose,
   extractBodyPoseFromWorldLandmarks,
@@ -199,6 +204,7 @@ export class LiveTrackingController {
   private fpsLimit: FpsLimit = DEFAULT_FPS_LIMIT;
   private lowRamMode = false;
   private backgroundRunEnabled = true;
+  private selectedCameraId = '';
   private unsubscribeBgTick: (() => void) | null = null;
   private visibilityListenerBound = false;
 
@@ -402,29 +408,154 @@ export class LiveTrackingController {
     return this.audioEngine.isActive();
   }
 
-  async startWebcam(): Promise<void> {
-    if (this.webcamActive) return;
+  getSelectedCameraId(): string {
+    return this.selectedCameraId;
+  }
 
+  setSelectedCameraId(deviceId: string): void {
+    this.selectedCameraId = deviceId.trim();
+  }
+
+  async listCameraDevices(): Promise<{
+    devices: CameraDeviceOption[];
+    permissionNeeded: boolean;
+  }> {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.enumerateDevices
+    ) {
+      return { devices: [], permissionNeeded: false };
+    }
+    try {
+      const raw = await navigator.mediaDevices.enumerateDevices();
+      return {
+        devices: normalizeCameraDevices(raw),
+        permissionNeeded: hasUnpermittedVideoInputs(raw),
+      };
+    } catch {
+      return { devices: [], permissionNeeded: false };
+    }
+  }
+
+  private async requestCameraStream(deviceId: string): Promise<MediaStream> {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('Webcam access is not supported in this browser.');
     }
 
-    // 1. Request webcam stream first so permission prompt is immediate on user click
-    let stream: MediaStream;
+    const trimmedId = deviceId.trim();
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: getWebcamVideoConstraints(this.fpsLimit, this.lowRamMode),
+      return await navigator.mediaDevices.getUserMedia({
+        video: buildCameraVideoConstraints(this.fpsLimit, this.lowRamMode, trimmedId),
         audio: false,
       });
     } catch (err) {
+      // If a previously saved USB/virtual camera was unplugged, fall back cleanly to System Default
+      if (
+        trimmedId &&
+        err instanceof DOMException &&
+        (err.name === 'OverconstrainedError' || err.name === 'NotFoundError')
+      ) {
+        this.selectedCameraId = '';
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: buildCameraVideoConstraints(this.fpsLimit, this.lowRamMode, ''),
+            audio: false,
+          });
+        } catch (fallbackErr) {
+          err = fallbackErr;
+        }
+      }
+
       if (err instanceof DOMException && err.name === 'NotAllowedError') {
-        throw new Error('Camera permission was denied. Allow webcam access to enable face tracking.');
+        throw new Error(
+          'Camera permission was denied. Allow webcam access to enable face tracking.',
+        );
       }
       if (err instanceof DOMException && err.name === 'NotFoundError') {
         throw new Error('No webcam was detected on this device.');
       }
+      if (err instanceof DOMException && err.name === 'NotReadableError') {
+        throw new Error('Selected camera is busy or in use by another app.');
+      }
+      if (err instanceof DOMException && err.name === 'OverconstrainedError') {
+        throw new Error('Selected camera is unavailable. Try another camera source.');
+      }
       throw new Error('Unable to open webcam stream.');
     }
+  }
+
+  /**
+   * Switches the active camera source without reloading MediaPipe WASM models.
+   * If tracking is not currently active, stores the chosen camera for the next start.
+   */
+  async switchCamera(deviceId: string): Promise<void> {
+    const nextId = deviceId.trim();
+    this.selectedCameraId = nextId;
+    if (!this.webcamActive || !this.videoEl) {
+      return;
+    }
+
+    const oldStream = this.webcamStream;
+    let newStream: MediaStream;
+    try {
+      newStream = await this.requestCameraStream(nextId);
+    } catch (err) {
+      // If switching back to System Default collides with our own open track on single-cam drivers, release & retry once
+      if (
+        !nextId &&
+        oldStream &&
+        err instanceof Error &&
+        err.message.toLowerCase().includes('busy')
+      ) {
+        for (const track of oldStream.getTracks()) {
+          track.stop();
+        }
+        this.webcamStream = null;
+        newStream = await this.requestCameraStream('');
+      } else {
+        throw err;
+      }
+    }
+
+    try {
+      this.videoEl.srcObject = newStream;
+      await this.videoEl.play();
+      if (this.previewVideoEl) {
+        this.previewVideoEl.srcObject = newStream;
+        void this.previewVideoEl.play().catch(() => {});
+      }
+      if (oldStream && oldStream !== newStream) {
+        for (const track of oldStream.getTracks()) {
+          track.stop();
+        }
+      }
+      this.webcamStream = newStream;
+      this.lastVideoTime = -1;
+      this.filterBank.reset();
+    } catch (err) {
+      for (const track of newStream.getTracks()) {
+        track.stop();
+      }
+      if (oldStream && this.videoEl) {
+        this.videoEl.srcObject = oldStream;
+        void this.videoEl.play().catch(() => {});
+      }
+      throw new Error(
+        err instanceof Error ? err.message : 'Unable to switch to selected camera.',
+      );
+    }
+  }
+
+  async startWebcam(deviceIdOverride?: string): Promise<void> {
+    if (this.webcamActive) return;
+
+    if (typeof deviceIdOverride === 'string') {
+      this.selectedCameraId = deviceIdOverride.trim();
+    }
+
+    // 1. Request webcam stream first so permission prompt is immediate on user click
+    const stream = await this.requestCameraStream(this.selectedCameraId);
 
     try {
       // 2. Lazily initialize MediaPipe FaceLandmarker with GPU->CPU delegate fallback

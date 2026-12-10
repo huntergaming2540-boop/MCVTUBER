@@ -8,6 +8,7 @@ import {
   Mic,
   MicOff,
   PersonStanding,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   User,
@@ -74,9 +75,16 @@ export function TrackingPanel() {
   const trackingSettings = useStudioStore((s) => s.trackingSettings);
   const calibratedAt = useStudioStore((s) => s.calibratedAt);
   const poseLockEnabled = useStudioStore((s) => s.poseLockEnabled);
+  const cameraDevices = useStudioStore((s) => s.cameraDevices);
+  const selectedCameraId = useStudioStore((s) => s.selectedCameraId);
+  const cameraPermissionNeeded = useStudioStore((s) => s.cameraPermissionNeeded);
+  const isLoadingCameras = useStudioStore((s) => s.isLoadingCameras);
+  const isSwitchingCamera = useStudioStore((s) => s.isSwitchingCamera);
 
   const startWebcamTracking = useStudioStore((s) => s.startWebcamTracking);
   const stopWebcamTracking = useStudioStore((s) => s.stopWebcamTracking);
+  const refreshCameraDevices = useStudioStore((s) => s.refreshCameraDevices);
+  const selectCameraDevice = useStudioStore((s) => s.selectCameraDevice);
   const startMicLipSync = useStudioStore((s) => s.startMicLipSync);
   const stopMicLipSync = useStudioStore((s) => s.stopMicLipSync);
   const calibrateTrackingCenter = useStudioStore((s) => s.calibrateTrackingCenter);
@@ -92,6 +100,23 @@ export function TrackingPanel() {
     });
     return unsub;
   }, []);
+
+  // Populate available cameras on mount and auto-refresh whenever USB/virtual cameras connect or disconnect
+  useEffect(() => {
+    void refreshCameraDevices();
+    const mediaDevices =
+      typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!mediaDevices || typeof mediaDevices.addEventListener !== 'function') {
+      return;
+    }
+    const handleDeviceChange = () => {
+      void refreshCameraDevices();
+    };
+    mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => {
+      mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    };
+  }, [refreshCameraDevices]);
 
   useEffect(() => {
     if (webcamStatus === 'active' && showPreview) {
@@ -240,8 +265,66 @@ export function TrackingPanel() {
               isWebcamActive ? 'font-mono tabular-nums' : ''
             }`}
           >
-            {webcamStatusLabel}
+            {isSwitchingCamera ? 'Switching cam…' : webcamStatusLabel}
           </span>
+        </div>
+
+        {/* Camera Source Selector */}
+        <div className="mb-2">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label
+              htmlFor="tracking-camera-select"
+              className="text-[11px] font-medium text-slate-400"
+            >
+              Camera Source
+            </label>
+            <button
+              type="button"
+              data-testid="refresh-cameras-btn"
+              onClick={() => void refreshCameraDevices()}
+              disabled={isLoadingCameras || isSwitchingCamera}
+              aria-label="Refresh camera list"
+              title="Refresh connected cameras"
+              className="flex items-center gap-1 rounded px-1 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-slate-200 focus-visible:outline-2 focus-visible:outline-amber-400 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isLoadingCameras ? 'animate-spin text-amber-400' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </button>
+          </div>
+          <select
+            id="tracking-camera-select"
+            data-testid="camera-select"
+            aria-label="Camera source for tracking"
+            value={
+              cameraDevices.some((cam) => cam.deviceId === selectedCameraId)
+                ? selectedCameraId
+                : ''
+            }
+            disabled={isWebcamLoading || isSwitchingCamera}
+            onChange={(e) => void selectCameraDevice(e.target.value)}
+            className="w-full rounded-lg border border-white/[0.1] bg-[#141822] px-2.5 py-1.5 text-xs text-slate-200 transition-colors hover:border-white/[0.2] focus:border-amber-400/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <option value="" className="bg-[#141822] text-slate-200">
+              System Default Camera
+            </option>
+            {cameraDevices.map((cam) => (
+              <option
+                key={cam.deviceId}
+                value={cam.deviceId}
+                className="bg-[#141822] text-slate-200"
+              >
+                {cam.label}
+              </option>
+            ))}
+          </select>
+          {cameraPermissionNeeded && cameraDevices.length === 0 && (
+            <p className="mt-1 text-[10px] leading-snug text-slate-400">
+              Start tracking once to unlock camera names, then switch anytime.
+            </p>
+          )}
         </div>
 
         <button
@@ -253,7 +336,7 @@ export function TrackingPanel() {
               void startWebcamTracking();
             }
           }}
-          disabled={isWebcamLoading}
+          disabled={isWebcamLoading || isSwitchingCamera}
           className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
             isWebcamActive
               ? 'border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/22'

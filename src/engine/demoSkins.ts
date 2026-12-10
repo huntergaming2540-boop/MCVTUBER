@@ -368,6 +368,287 @@ function buildCozyBuilderSkin(): Uint8ClampedArray {
   return p.rgba;
 }
 
+/**
+ * Demo 4: Sakura Kitsune (Slim 3px Alex model)
+ * Pastel cherry-blossom hair bob with 3D bangs, kitsune side mask hair ornament,
+ * crimson-and-ivory shrine haori jacket with gold tassels, and platform geta boots.
+ */
+function buildSakuraKitsuneSkin(): Uint8ClampedArray {
+  const p = new SkinPainter();
+
+  // Inner Head
+  p.fillBox(0, 0, 8, 8, 8, '#fde4d8', '#f5cfc0');
+  // Hair base (top, back, sides)
+  p.noiseRect(8, 0, 8, 8, ['#f472b6', '#ec4899', '#f9a8d4'], 12);
+  p.noiseRect(24, 8, 8, 8, ['#ec4899', '#db2777', '#f472b6'], 15);
+  p.noiseRect(0, 8, 8, 6, ['#f472b6', '#ec4899'], 11);
+  p.noiseRect(16, 8, 8, 6, ['#f472b6', '#ec4899'], 13);
+  p.rect(8, 8, 8, 2, '#f472b6'); // hairline
+  // Soft anime blush
+  p.px(8, 13, '#fda4af');
+  p.px(15, 13, '#fda4af');
+  // Eyebrows (row 3 -> y=11)
+  p.rect(9, 11, 2, 1, '#9d174d');
+  p.rect(13, 11, 2, 1, '#9d174d');
+  // Big expressive 2px amber-rose anime eyes (rows 4..5 -> y=12..13)
+  p.px(9, 12, '#ffffff');
+  p.px(10, 12, '#3b0764');
+  p.px(9, 13, '#fce7f3');
+  p.px(10, 13, '#f59e0b');
+  p.px(14, 12, '#ffffff');
+  p.px(13, 12, '#3b0764');
+  p.px(14, 13, '#fce7f3');
+  p.px(13, 13, '#f59e0b');
+  // Sweet smile mouth (y=14)
+  p.rect(11, 14, 2, 1, '#e11d48');
+
+  // Outer Hat: 3D Sakura Layered Hair + Side Kitsune Hair Ornament
+  p.noiseRect(40, 0, 8, 8, ['#f9a8d4', '#f472b6', '#fbcfe8'], 18);
+  p.rect(40, 8, 8, 2, '#f9a8d4'); // top bangs
+  p.px(40, 10, '#f472b6');
+  p.px(41, 10, '#fbcfe8');
+  p.px(43, 10, '#f9a8d4');
+  p.px(44, 10, '#f472b6');
+  p.px(46, 10, '#fbcfe8');
+  p.px(47, 10, '#f472b6');
+  p.rect(40, 11, 1, 4, '#ec4899'); // side framing hair locks
+  p.rect(47, 11, 1, 4, '#ec4899');
+  // Back flowing bob hair + crimson ribbon
+  p.noiseRect(56, 8, 8, 7, ['#f472b6', '#ec4899', '#f9a8d4'], 21);
+  p.rect(58, 12, 4, 2, '#be123c');
+  p.rect(59, 12, 2, 1, '#fbbf24');
+  // Side kitsune charm + hair layers
+  p.noiseRect(32, 8, 8, 6, ['#f472b6', '#ec4899'], 14);
+  p.rect(34, 9, 3, 3, '#fff1f2'); // white kitsune mini-mask pin
+  p.px(35, 10, '#e11d48');
+  p.noiseRect(48, 8, 8, 6, ['#f472b6', '#ec4899'], 16);
+  p.rect(51, 9, 2, 2, '#fbbf24'); // gold blossom hairpin
+
+  // Inner Torso: Ivory shrine kimono under-robe
+  p.fillBox(16, 16, 8, 12, 4, '#fff7ed', '#ffedd5');
+  p.rect(20, 20, 8, 12, '#fff7ed');
+  p.rect(22, 20, 4, 1, '#fde4d8'); // neck
+  p.rect(22, 22, 4, 2, '#e11d48'); // collar wrap
+  p.rect(20, 28, 8, 3, '#9f1239'); // obi waist sash
+  p.rect(23, 28, 2, 2, '#fbbf24'); // gold obi knot
+
+  // Outer Jacket: Crimson Haori Coat with Gold Sakura Trim
+  p.rect(20, 36, 2, 11, '#be123c');
+  p.rect(26, 36, 2, 11, '#be123c');
+  p.rect(22, 37, 1, 3, '#fbbf24');
+  p.rect(25, 37, 1, 3, '#fbbf24');
+  p.rect(20, 46, 3, 1, '#fda4af');
+  p.rect(25, 46, 3, 1, '#fda4af');
+  p.rect(32, 36, 8, 11, '#be123c');
+  p.rect(34, 39, 4, 4, '#fda4af'); // back sakura crest
+  p.rect(35, 40, 2, 2, '#fbbf24');
+  p.rect(16, 36, 4, 11, '#9f1239');
+  p.rect(28, 36, 4, 11, '#9f1239');
+
+  // Slim 3px Arms + Wide Haori Sleeves
+  p.fillBox(40, 16, 3, 12, 4, '#fde4d8', '#f5cfc0');
+  p.fillBox(40, 16, 3, 8, 4, '#fff7ed', '#ffedd5');
+  p.fillBox(32, 48, 3, 12, 4, '#fde4d8', '#f5cfc0');
+  p.fillBox(32, 48, 3, 8, 4, '#fff7ed', '#ffedd5');
+  p.fillBox(40, 32, 3, 9, 4, '#be123c', '#9f1239');
+  p.rect(40, 44, 14, 1, '#fbbf24');
+  p.fillBox(48, 48, 3, 9, 4, '#be123c', '#9f1239');
+  p.rect(48, 60, 14, 1, '#fbbf24');
+
+  // Legs: Pleated crimson skirt & white thigh socks + crimson ribbon shoes
+  p.fillBox(0, 16, 4, 12, 4, '#fff1f2', '#ffe4e6');
+  p.rect(0, 20, 16, 4, '#881337');
+  p.rect(0, 29, 16, 3, '#4c0519');
+  p.fillBox(16, 48, 4, 12, 4, '#fff1f2', '#ffe4e6');
+  p.rect(16, 52, 16, 4, '#881337');
+  p.rect(16, 61, 16, 3, '#4c0519');
+  // Outer Skirt Frill & Shoe Straps
+  p.rect(0, 36, 16, 3, '#be123c');
+  p.rect(0, 39, 16, 1, '#fbbf24');
+  p.rect(0, 44, 16, 2, '#9f1239');
+  p.rect(0, 52, 16, 3, '#be123c');
+  p.rect(0, 55, 16, 1, '#fbbf24');
+  p.rect(0, 60, 16, 2, '#9f1239');
+
+  return p.rgba;
+}
+
+/**
+ * Demo 5: Neon Hacker (Slim 3px Alex model)
+ * Futuristic silver-white hair with 3D cyan cyber-goggles on forehead, dark carbon techwear
+ * trenchcoat with glowing cyan/magenta neon seams, and cybernetic boots.
+ */
+function buildNeonHackerSkin(): Uint8ClampedArray {
+  const p = new SkinPainter();
+
+  // Inner Head
+  p.fillBox(0, 0, 8, 8, 8, '#edd1be', '#dfbeaa');
+  p.noiseRect(8, 0, 8, 8, ['#cbd5e1', '#e2e8f0', '#94a3b8'], 31);
+  p.noiseRect(24, 8, 8, 8, ['#94a3b8', '#cbd5e1'], 33);
+  p.rect(0, 8, 8, 5, '#cbd5e1');
+  p.rect(16, 8, 8, 5, '#cbd5e1');
+  p.rect(8, 8, 8, 2, '#cbd5e1');
+  // Eyebrows & cyber-cyan eyes
+  p.rect(9, 11, 2, 1, '#475569');
+  p.rect(13, 11, 2, 1, '#475569');
+  p.px(9, 12, '#f8fafc');
+  p.px(10, 12, '#06b6d4');
+  p.px(9, 13, '#e2e8f0');
+  p.px(10, 13, '#22d3ee');
+  p.px(14, 12, '#f8fafc');
+  p.px(13, 12, '#06b6d4');
+  p.px(14, 13, '#e2e8f0');
+  p.px(13, 13, '#22d3ee');
+  p.rect(11, 14, 2, 1, '#c08470');
+
+  // Outer Hat: Spiky Silver Hair + Forehead Cyber Visor Goggles
+  p.noiseRect(40, 0, 8, 8, ['#e2e8f0', '#f1f5f9', '#cbd5e1'], 37);
+  // Front cyber goggles resting on forehead (rows 0..2 of hat front -> y=8..10)
+  p.rect(40, 8, 8, 3, '#0f172a');
+  p.rect(41, 9, 2, 2, '#22d3ee'); // right lens glow
+  p.rect(45, 9, 2, 2, '#22d3ee'); // left lens glow
+  p.px(43, 9, '#f472b6'); // magenta center bridge LED
+  p.px(44, 9, '#f472b6');
+  p.px(40, 11, '#cbd5e1');
+  p.px(47, 11, '#cbd5e1');
+  // Goggle strap wrapping sides & back
+  p.rect(32, 9, 8, 2, '#0f172a');
+  p.rect(34, 9, 3, 2, '#22d3ee');
+  p.rect(48, 9, 8, 2, '#0f172a');
+  p.rect(51, 9, 3, 2, '#22d3ee');
+  p.noiseRect(56, 8, 8, 6, ['#cbd5e1', '#94a3b8'], 39);
+  p.rect(56, 9, 8, 2, '#0f172a');
+
+  // Inner Torso: Carbon stealth bodysuit with cyan core
+  p.fillBox(16, 16, 8, 12, 4, '#0f172a', '#020617');
+  p.rect(20, 20, 8, 12, '#111827');
+  p.rect(22, 20, 4, 1, '#edd1be');
+  p.rect(23, 23, 2, 5, '#06b6d4');
+  p.px(23, 24, '#f472b6');
+
+  // Outer Jacket: High-Collar Cyber Techwear Coat
+  p.rect(20, 36, 2, 12, '#1e293b');
+  p.rect(26, 36, 2, 12, '#1e293b');
+  p.rect(21, 36, 1, 11, '#22d3ee'); // vertical neon piping
+  p.rect(26, 36, 1, 11, '#22d3ee');
+  p.rect(20, 36, 8, 2, '#0f172a'); // high collar
+  p.rect(22, 36, 4, 1, '#f472b6'); // collar neon stripe
+  p.rect(32, 36, 8, 12, '#1e293b');
+  p.rect(34, 38, 4, 1, '#22d3ee');
+  p.rect(35, 40, 2, 4, '#f472b6');
+  p.rect(16, 36, 4, 12, '#0f172a');
+  p.rect(28, 36, 4, 12, '#0f172a');
+
+  // Slim 3px Arms + Cybernetic Forearm Bracers
+  p.fillBox(40, 16, 3, 12, 4, '#111827', '#0f172a');
+  p.rect(40, 29, 14, 3, '#edd1be'); // hands
+  p.fillBox(32, 48, 3, 12, 4, '#111827', '#0f172a');
+  p.rect(32, 61, 14, 3, '#edd1be');
+  p.fillBox(40, 32, 3, 9, 4, '#1e293b', '#0f172a');
+  p.rect(40, 43, 14, 2, '#22d3ee'); // glowing wrist bracer
+  p.fillBox(48, 48, 3, 9, 4, '#1e293b', '#0f172a');
+  p.rect(48, 59, 14, 2, '#f472b6'); // asymmetrical magenta wrist bracer
+
+  // Legs: Techwear Pants + Neon Sole Boots
+  p.fillBox(0, 16, 4, 12, 4, '#0f172a', '#020617');
+  p.fillBox(16, 48, 4, 12, 4, '#0f172a', '#020617');
+  p.rect(0, 39, 16, 2, '#1e293b'); // knee pads
+  p.rect(0, 44, 16, 2, '#1e293b');
+  p.rect(0, 46, 16, 2, '#22d3ee'); // glowing cyan boot soles
+  p.rect(0, 55, 16, 2, '#1e293b');
+  p.rect(0, 60, 16, 2, '#1e293b');
+  p.rect(0, 62, 16, 2, '#22d3ee');
+
+  return p.rgba;
+}
+
+/**
+ * Demo 6: Astral Mage (Classic 4px Steve model)
+ * Midnight-indigo wizard hat band with golden star sigil, velvet rune mantle,
+ * glowing violet sleeves, and enchanted gold-trimmed boots.
+ */
+function buildAstralMageSkin(): Uint8ClampedArray {
+  const p = new SkinPainter();
+
+  // Inner Head
+  p.fillBox(0, 0, 8, 8, 8, '#f2c9ac', '#e3b393');
+  p.noiseRect(8, 0, 8, 8, ['#312e81', '#3730a3', '#1e1b4b'], 41);
+  p.noiseRect(24, 8, 8, 8, ['#1e1b4b', '#312e81'], 43);
+  p.rect(0, 8, 8, 5, '#312e81');
+  p.rect(16, 8, 8, 5, '#312e81');
+  p.rect(8, 8, 8, 2, '#312e81');
+  // Eyebrows & glowing violet eyes
+  p.rect(9, 11, 2, 1, '#1e1b4b');
+  p.rect(13, 11, 2, 1, '#1e1b4b');
+  p.px(9, 12, '#f8fafc');
+  p.px(10, 12, '#a855f7');
+  p.px(9, 13, '#e9d5ff');
+  p.px(10, 13, '#c084fc');
+  p.px(14, 12, '#f8fafc');
+  p.px(13, 12, '#a855f7');
+  p.px(14, 13, '#e9d5ff');
+  p.px(13, 13, '#c084fc');
+  p.rect(11, 14, 2, 1, '#c4816e');
+
+  // Outer Hat: Enchanted Starlight Wizard Hood & Gold Emblem
+  p.noiseRect(40, 0, 8, 8, ['#1e1b4b', '#312e81', '#4c1d95'], 47);
+  p.px(42, 2, '#fde047'); // golden stars on crown
+  p.px(45, 5, '#fde047');
+  p.rect(40, 8, 8, 3, '#312e81');
+  p.rect(40, 10, 8, 1, '#eab308'); // golden brim band
+  p.rect(43, 8, 2, 2, '#fde047'); // front astral star crest
+  p.rect(32, 8, 8, 4, '#1e1b4b');
+  p.rect(32, 10, 8, 1, '#eab308');
+  p.rect(48, 8, 8, 4, '#1e1b4b');
+  p.rect(48, 10, 8, 1, '#eab308');
+  p.rect(56, 8, 8, 6, '#1e1b4b');
+  p.rect(56, 10, 8, 1, '#eab308');
+
+  // Inner Torso: Deep starlight robe
+  p.fillBox(16, 16, 8, 12, 4, '#1e1b4b', '#17153b');
+  p.rect(20, 20, 8, 12, '#1e1b4b');
+  p.rect(23, 21, 2, 10, '#eab308'); // center rune sash
+  p.px(23, 24, '#c084fc');
+  p.px(24, 27, '#c084fc');
+
+  // Outer Jacket: Velvet Mantle + Star Cloak + Spell Book Belt
+  p.rect(20, 36, 8, 3, '#4c1d95'); // shoulder mantle
+  p.rect(20, 39, 8, 1, '#eab308'); // gold mantle trim
+  p.rect(20, 40, 2, 7, '#312e81');
+  p.rect(26, 40, 2, 7, '#312e81');
+  p.rect(20, 45, 8, 2, '#581c87'); // arcane sash belt
+  p.rect(23, 45, 2, 2, '#fde047'); // gold clasp
+  p.rect(32, 36, 8, 12, '#312e81');
+  p.px(34, 40, '#fde047');
+  p.px(37, 43, '#fde047');
+  p.rect(16, 36, 4, 11, '#1e1b4b');
+  p.rect(28, 36, 4, 11, '#1e1b4b');
+
+  // Classic 4px Arms: Robe Sleeves with Glowing Rune Cuffs
+  p.fillBox(40, 16, 4, 12, 4, '#1e1b4b', '#17153b');
+  p.rect(40, 29, 16, 3, '#f2c9ac');
+  p.fillBox(32, 48, 4, 12, 4, '#1e1b4b', '#17153b');
+  p.rect(32, 61, 16, 3, '#f2c9ac');
+  p.fillBox(40, 32, 4, 9, 4, '#4c1d95', '#3b0764');
+  p.rect(40, 43, 16, 2, '#eab308');
+  p.rect(40, 42, 16, 1, '#c084fc');
+  p.fillBox(48, 48, 4, 9, 4, '#4c1d95', '#3b0764');
+  p.rect(48, 59, 16, 2, '#eab308');
+  p.rect(48, 58, 16, 1, '#c084fc');
+
+  // Legs: Indigo Robe Skirt & Enchanted Boots
+  p.fillBox(0, 16, 4, 12, 4, '#1e1b4b', '#17153b');
+  p.fillBox(16, 48, 4, 12, 4, '#1e1b4b', '#17153b');
+  p.rect(0, 36, 16, 4, '#312e81');
+  p.rect(0, 43, 16, 5, '#4c1d95');
+  p.rect(0, 43, 16, 1, '#eab308');
+  p.rect(0, 52, 16, 4, '#312e81');
+  p.rect(0, 59, 16, 5, '#4c1d95');
+  p.rect(0, 59, 16, 1, '#eab308');
+
+  return p.rgba;
+}
+
 export function getDemoSkinBlueprints(): DemoSkinBlueprint[] {
   return [
     {
@@ -378,11 +659,32 @@ export function getDemoSkinBlueprints(): DemoSkinBlueprint[] {
       rgba: buildVoxelRunnerSkin(),
     },
     {
+      id: 'sakura-kitsune',
+      name: 'Sakura Kitsune',
+      subtitle: 'Slim 3px · Shrine Haori & Mask',
+      modelType: 'slim',
+      rgba: buildSakuraKitsuneSkin(),
+    },
+    {
+      id: 'neon-hacker',
+      name: 'Neon Hacker',
+      subtitle: 'Slim 3px · Cyber Visor & Techwear',
+      modelType: 'slim',
+      rgba: buildNeonHackerSkin(),
+    },
+    {
       id: 'emerald-knight',
       name: 'Emerald Knight',
       subtitle: 'Classic 4px · Visor & Pauldrons',
       modelType: 'classic',
       rgba: buildEmeraldKnightSkin(),
+    },
+    {
+      id: 'astral-mage',
+      name: 'Astral Mage',
+      subtitle: 'Classic 4px · Starlight Hood & Robes',
+      modelType: 'classic',
+      rgba: buildAstralMageSkin(),
     },
     {
       id: 'cozy-builder',

@@ -6,6 +6,7 @@ import { EquipmentPanel } from './components/studio/EquipmentPanel';
 import { LeftDock } from './components/studio/LeftDock';
 import { PoseEditorPanel } from './components/studio/PoseEditorPanel';
 import { RightDock } from './components/studio/RightDock';
+import { SkinGalleryModal } from './components/studio/SkinGalleryModal';
 import { Viewport3D } from './components/studio/Viewport3D';
 import { useStudioStore } from './store/useStudioStore';
 import { studioTrackingController } from './tracking/faceTracker';
@@ -31,6 +32,7 @@ export default function App() {
   const faceMapperOpen = useStudioStore((s) => s.faceMapperOpen);
   const poseEditorOpen = useStudioStore((s) => s.poseEditorOpen);
   const equipmentPanelOpen = useStudioStore((s) => s.equipmentPanelOpen);
+  const skinGalleryOpen = useStudioStore((s) => s.skinGalleryOpen);
 
   // Stream Mode is always 100% transparent (character only) for instant OBS & TikTok Live Studio capture
   const isTransparentStream = streamMode;
@@ -43,8 +45,14 @@ export default function App() {
   const setFaceMapperOpen = useStudioStore((s) => s.setFaceMapperOpen);
   const setPoseEditorOpen = useStudioStore((s) => s.setPoseEditorOpen);
   const setEquipmentPanelOpen = useStudioStore((s) => s.setEquipmentPanelOpen);
+  const setSkinGalleryOpen = useStudioStore((s) => s.setSkinGalleryOpen);
   const toggleStreamMode = useStudioStore((s) => s.toggleStreamMode);
   const triggerEmote = useStudioStore((s) => s.triggerEmote);
+
+  // Restore last active saved user skin preset on launch so users never have to re-upload or re-map
+  useEffect(() => {
+    void useStudioStore.getState().restoreLastActivePreset();
+  }, []);
 
   // Release webcam / microphone tracks cleanly when leaving the page
   useEffect(() => {
@@ -88,6 +96,7 @@ export default function App() {
         setFaceMapperOpen(false);
         setPoseEditorOpen(false);
         setEquipmentPanelOpen(false);
+        setSkinGalleryOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -98,6 +107,7 @@ export default function App() {
     setFaceMapperOpen,
     setPoseEditorOpen,
     setEquipmentPanelOpen,
+    setSkinGalleryOpen,
   ]);
 
   // Sync 100% transparent document & Electron window state when Transparent + Stream Mode is active
@@ -314,6 +324,9 @@ export default function App() {
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
             <BottomBar />
           </div>
+
+          {/* Floating Skin Preset Gallery Modal */}
+          {skinGalleryOpen && <SkinGalleryModal />}
         </>
       )}
 

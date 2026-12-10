@@ -161,6 +161,7 @@ export async function parseSkinFile(file: File): Promise<ParsedSkin> {
 export async function parseSkinFromDataUrl(
   dataUrl: string,
   skinName: string,
+  forcedId?: string,
 ): Promise<ParsedSkin> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
@@ -182,7 +183,7 @@ export async function parseSkinFromDataUrl(
   const detectedModelType = detectSkinModelType(rgba);
 
   return {
-    id: `profile-${Date.now()}`,
+    id: forcedId ?? `profile-${Date.now()}`,
     name: skinName,
     source: 'upload',
     format: '64x64',

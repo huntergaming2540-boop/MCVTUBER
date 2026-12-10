@@ -75,6 +75,17 @@ import {
   parseSkinFile,
   parseSkinFromDataUrl,
 } from '../engine/skinParser';
+import {
+  deleteSavedSkinPreset,
+  loadLastActiveAvatarRef,
+  loadSavedSkinPresetsFromStorage,
+  renameSavedSkinPreset,
+  sanitizePresetName,
+  saveLastActiveAvatarRef,
+  saveSkinPresetsToStorage,
+  upsertSavedSkinPreset,
+  type SavedSkinPreset,
+} from '../engine/skinPresetLibrary';
 import type {
   AvatarPropsConfig,
   BackgroundMode,
@@ -95,6 +106,12 @@ import type {
   ParticleEffectMode,
   RigMetrics,
 } from '../engine/types';
+import {
+  loadPreferredCameraId,
+  resolvePreferredCameraId,
+  savePreferredCameraId,
+  type CameraDeviceOption,
+} from '../tracking/cameraDeviceMath';
 import {
   studioTrackingController,
   type TrackerStatus,
@@ -144,8 +161,12 @@ export const EXPRESSION_TEST_PRESETS: Record<ExpressionTestId, FaceBlendshapes> 
 };
 
 export interface StudioState {
-  // Skins & Rig
+  // Skins, Saved User Presets & Rig
   demoSkins: ParsedSkin[];
+  savedSkinPresets: SavedSkinPreset[];
+  activeSavedPresetId: string | null;
+  skinGalleryOpen: boolean;
+  presetNotice: string | null;
   activeSkin: ParsedSkin;
   modelType: ModelType;
   modelTypeOverridden: boolean;
@@ -197,6 +218,11 @@ export interface StudioState {
   trackingError: string | null;
   trackingSettings: TrackingSettings;
   calibratedAt: number | null;
+  cameraDevices: CameraDeviceOption[];
+  selectedCameraId: string;
+  cameraPermissionNeeded: boolean;
+  isLoadingCameras: boolean;
+  isSwitchingCamera: boolean;
 
   // Phase 4: 3D Voxel Accessories & OBS Snapshot / WebM Capture
   props: AvatarPropsConfig;
@@ -230,6 +256,13 @@ export interface StudioState {
 
   // Actions
   selectPresetSkin: (id: string) => void;
+  setSkinGalleryOpen: (open: boolean) => void;
+  saveCurrentAsPreset: (customName?: string, overwriteActive?: boolean) => SavedSkinPreset | null;
+  loadSavedSkinPreset: (id: string) => Promise<void>;
+  renameSavedPreset: (id: string, nextName: string) => void;
+  deleteSavedPreset: (id: string) => void;
+  restoreLastActivePreset: () => Promise<void>;
+  clearPresetNotice: () => void;
   uploadSkinFile: (file: File) => Promise<void>;
   clearUploadError: () => void;
   setModelType: (type: ModelType) => void;
@@ -283,6 +316,8 @@ export interface StudioState {
   // Phase 3 Live Tracking Actions
   startWebcamTracking: () => Promise<void>;
   stopWebcamTracking: () => void;
+  refreshCameraDevices: () => Promise<void>;
+  selectCameraDevice: (deviceId: string) => Promise<void>;
   startMicLipSync: () => Promise<void>;
   stopMicLipSync: () => void;
   calibrateTrackingCenter: () => void;
@@ -367,12 +402,19 @@ function resolveInitialFaceMap(skin: ParsedSkin): FaceFeatureMap {
 }
 
 const initialDemos = loadDemoSkins();
-const initialSkin = initialDemos[0];
+const initialSavedPresets = loadSavedSkinPresetsFromStorage();
+const initialLastRef = loadLastActiveAvatarRef();
+const initialSkin =
+  (initialLastRef?.kind === 'curated'
+    ? initialDemos.find((d) => d.id === initialLastRef.id)
+    : undefined) ?? initialDemos[0];
 const initialFaceMap = resolveInitialFaceMap(initialSkin);
 const initialWorkspace = loadWorkspacePrefs();
 const initialFpsLimit: FpsLimit = initialWorkspace?.fpsLimit ?? DEFAULT_FPS_LIMIT;
 const initialLowRamMode: boolean = initialWorkspace?.lowRamMode ?? false;
 const initialBackgroundRun: boolean = initialWorkspace?.backgroundRunEnabled ?? true;
+const initialCameraId: string = loadPreferredCameraId();
+studioTrackingController.setSelectedCameraId(initialCameraId);
 studioTrackingController.setPerformanceConfig(
   initialFpsLimit,
   initialLowRamMode,
@@ -381,6 +423,63 @@ studioTrackingController.setPerformanceConfig(
 const initialSavedPose = loadPoseFromStorage();
 const initialPoseData = initialSavedPose ?? clonePoseData(POSE_PRESETS['idle-standing']);
 const initialStarterPack = createStarterResourcePack();
+
+function buildPresetSnapshotFromState(
+  state: Pick<
+    StudioState,
+    'activeSkin' | 'modelType' | 'extrusionDepth' | 'outerLayers' | 'faceMap' | 'props'
+  >,
+  id: string,
+  name: string,
+): SavedSkinPreset {
+  return {
+    id,
+    name: sanitizePresetName(name, state.activeSkin.name),
+    savedAt: Date.now(),
+    skinPngDataUrl: state.activeSkin.previewDataUrl,
+    facePreviewDataUrl: state.activeSkin.facePreviewDataUrl,
+    modelType: state.modelType,
+    extrusionDepth: state.extrusionDepth,
+    outerLayers: { ...state.outerLayers },
+    faceMap: {
+      grid: [...state.faceMap.grid],
+      eyelidColor: state.faceMap.eyelidColor,
+      mouthInteriorColor: state.faceMap.mouthInteriorColor,
+      pupilScale: sanitizePupilScale(state.faceMap.pupilScale),
+      pupilAutoAdapt: state.faceMap.pupilAutoAdapt !== false,
+    },
+    props: sanitizePropsConfig(state.props),
+    outerLayerPixelCount: state.activeSkin.outerLayerPixelCount,
+  };
+}
+
+function autoSyncSavedPresetList(
+  state: StudioState,
+  overrides: Partial<
+    Pick<
+      StudioState,
+      'modelType' | 'extrusionDepth' | 'outerLayers' | 'faceMap' | 'props'
+    >
+  >,
+): SavedSkinPreset[] | null {
+  if (!state.activeSavedPresetId) return null;
+  const existing = state.savedSkinPresets.find((p) => p.id === state.activeSavedPresetId);
+  if (!existing) return null;
+  const merged = {
+    activeSkin: state.activeSkin,
+    modelType: overrides.modelType ?? state.modelType,
+    extrusionDepth: overrides.extrusionDepth ?? state.extrusionDepth,
+    outerLayers: overrides.outerLayers ?? state.outerLayers,
+    faceMap: overrides.faceMap ?? state.faceMap,
+    props: overrides.props ?? state.props,
+  };
+  const updated = buildPresetSnapshotFromState(merged, existing.id, existing.name);
+  const nextList = state.savedSkinPresets.map((item) =>
+    item.id === existing.id ? updated : item,
+  );
+  saveSkinPresetsToStorage(nextList);
+  return nextList;
+}
 
 function inferEmissiveColor(nameOrId: string): string {
   const lower = nameOrId.toLowerCase();
@@ -393,6 +492,10 @@ function inferEmissiveColor(nameOrId: string): string {
 
 export const useStudioStore = create<StudioState>((set, get) => ({
   demoSkins: initialDemos,
+  savedSkinPresets: initialSavedPresets,
+  activeSavedPresetId: null,
+  skinGalleryOpen: false,
+  presetNotice: null,
   activeSkin: initialSkin,
   modelType: initialSkin.detectedModelType,
   modelTypeOverridden: false,
@@ -449,6 +552,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   trackingError: null,
   trackingSettings: { ...DEFAULT_TRACKING_SETTINGS },
   calibratedAt: null,
+  cameraDevices: [],
+  selectedCameraId: initialCameraId,
+  cameraPermissionNeeded: false,
+  isLoadingCameras: false,
+  isSwitchingCamera: false,
 
   props: sanitizePropsConfig(initialWorkspace?.props),
   isRecording: false,
@@ -480,32 +588,188 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   selectPresetSkin: (id) => {
     const found = get().demoSkins.find((s) => s.id === id);
     if (!found) return;
+    saveLastActiveAvatarRef({ kind: 'curated', id: found.id });
     set({
       activeSkin: found,
+      activeSavedPresetId: null,
       modelType: found.detectedModelType,
       modelTypeOverridden: false,
       faceMap: resolveInitialFaceMap(found),
       uploadError: null,
       profileError: null,
+      presetNotice: null,
     });
   },
+
+  setSkinGalleryOpen: (open) => set({ skinGalleryOpen: open }),
+
+  saveCurrentAsPreset: (customName, overwriteActive = false) => {
+    const state = get();
+    const existingActive =
+      overwriteActive && state.activeSavedPresetId
+        ? state.savedSkinPresets.find((p) => p.id === state.activeSavedPresetId)
+        : undefined;
+    const presetId =
+      existingActive?.id ??
+      `saved-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const resolvedName = sanitizePresetName(
+      customName ?? existingActive?.name ?? state.activeSkin.name,
+      state.activeSkin.name,
+    );
+    const snapshot = buildPresetSnapshotFromState(state, presetId, resolvedName);
+    const nextList = upsertSavedSkinPreset(state.savedSkinPresets, snapshot);
+    const persisted = saveSkinPresetsToStorage(nextList);
+    saveLastActiveAvatarRef({ kind: 'saved', id: snapshot.id });
+    saveFaceMapToStorage(snapshot.id, snapshot.faceMap);
+    set({
+      savedSkinPresets: nextList,
+      activeSavedPresetId: snapshot.id,
+      activeSkin: {
+        ...state.activeSkin,
+        id: snapshot.id,
+        name: snapshot.name,
+      },
+      lastSavedAt: Date.now(),
+      presetNotice: persisted
+        ? existingActive
+          ? `Updated "${snapshot.name}"`
+          : `Saved "${snapshot.name}" to My Presets`
+        : 'Saved for this session (browser storage full)',
+    });
+    return snapshot;
+  },
+
+  loadSavedSkinPreset: async (id) => {
+    const state = get();
+    const preset = state.savedSkinPresets.find((p) => p.id === id);
+    if (!preset) return;
+    set({ isUploading: true, uploadError: null });
+    try {
+      const parsed = await parseSkinFromDataUrl(
+        preset.skinPngDataUrl,
+        preset.name,
+        preset.id,
+      );
+      const nextFaceMap: FaceFeatureMap = {
+        grid: [...preset.faceMap.grid],
+        eyelidColor: preset.faceMap.eyelidColor,
+        mouthInteriorColor: preset.faceMap.mouthInteriorColor,
+        pupilScale: sanitizePupilScale(preset.faceMap.pupilScale),
+        pupilAutoAdapt: preset.faceMap.pupilAutoAdapt !== false,
+      };
+      const nextProps = sanitizePropsConfig(preset.props);
+      saveLastActiveAvatarRef({ kind: 'saved', id: preset.id });
+      saveWorkspacePrefs({
+        props: nextProps,
+        extrusionDepth: preset.extrusionDepth,
+        fpsLimit: state.fpsLimit,
+        lowRamMode: state.lowRamMode,
+        backgroundRunEnabled: state.backgroundRunEnabled,
+      });
+      set({
+        activeSkin: parsed,
+        activeSavedPresetId: preset.id,
+        modelType: preset.modelType,
+        modelTypeOverridden: preset.modelType !== parsed.detectedModelType,
+        extrusionDepth: preset.extrusionDepth,
+        outerLayers: { ...preset.outerLayers },
+        faceMap: nextFaceMap,
+        props: nextProps,
+        isUploading: false,
+        uploadError: null,
+        profileError: null,
+        presetNotice: `Loaded "${preset.name}"`,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unable to load saved preset.';
+      set({ isUploading: false, uploadError: message });
+    }
+  },
+
+  renameSavedPreset: (id, nextName) => {
+    const state = get();
+    const nextList = renameSavedSkinPreset(state.savedSkinPresets, id, nextName);
+    const updated = nextList.find((p) => p.id === id);
+    if (!updated) return;
+    saveSkinPresetsToStorage(nextList);
+    set({
+      savedSkinPresets: nextList,
+      activeSkin:
+        state.activeSavedPresetId === id
+          ? { ...state.activeSkin, name: updated.name }
+          : state.activeSkin,
+      presetNotice: `Renamed to "${updated.name}"`,
+    });
+  },
+
+  deleteSavedPreset: (id) => {
+    const state = get();
+    const target = state.savedSkinPresets.find((p) => p.id === id);
+    if (!target) return;
+    const nextList = deleteSavedSkinPreset(state.savedSkinPresets, id);
+    saveSkinPresetsToStorage(nextList);
+    const wasActive = state.activeSavedPresetId === id;
+    if (wasActive) {
+      saveLastActiveAvatarRef({ kind: 'curated', id: state.demoSkins[0].id });
+    }
+    set({
+      savedSkinPresets: nextList,
+      activeSavedPresetId: wasActive ? null : state.activeSavedPresetId,
+      presetNotice: `Removed "${target.name}"`,
+    });
+  },
+
+  restoreLastActivePreset: async () => {
+    if (initialLastRef?.kind !== 'saved') return;
+    const exists = get().savedSkinPresets.some((p) => p.id === initialLastRef.id);
+    if (!exists) return;
+    await get().loadSavedSkinPreset(initialLastRef.id);
+    set({ presetNotice: null });
+  },
+
+  clearPresetNotice: () => set({ presetNotice: null }),
 
   uploadSkinFile: async (file) => {
     set({ isUploading: true, uploadError: null });
     try {
       const parsed = await parseSkinFile(file);
-      const nextFaceMap = {
+      const nextFaceMap: FaceFeatureMap = {
         grid: [...parsed.autoFaceMap.grid],
         eyelidColor: parsed.autoFaceMap.eyelidColor,
         mouthInteriorColor: parsed.autoFaceMap.mouthInteriorColor,
+        pupilScale: DEFAULT_PUPIL_SCALE,
+        pupilAutoAdapt: true,
       };
+      const state = get();
+      const presetId = `saved-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const skinWithPresetId: ParsedSkin = { ...parsed, id: presetId };
+      const snapshot = buildPresetSnapshotFromState(
+        {
+          activeSkin: skinWithPresetId,
+          modelType: parsed.detectedModelType,
+          extrusionDepth: state.extrusionDepth,
+          outerLayers: state.outerLayers,
+          faceMap: nextFaceMap,
+          props: state.props,
+        },
+        presetId,
+        parsed.name,
+      );
+      const nextList = upsertSavedSkinPreset(state.savedSkinPresets, snapshot);
+      saveSkinPresetsToStorage(nextList);
+      saveLastActiveAvatarRef({ kind: 'saved', id: presetId });
+      saveFaceMapToStorage(presetId, nextFaceMap);
       set({
-        activeSkin: parsed,
+        activeSkin: skinWithPresetId,
+        activeSavedPresetId: presetId,
+        savedSkinPresets: nextList,
         modelType: parsed.detectedModelType,
         modelTypeOverridden: false,
         faceMap: nextFaceMap,
         isUploading: false,
         uploadError: null,
+        presetNotice: `Auto-saved "${snapshot.name}" to My Presets`,
       });
     } catch (err) {
       const message =
@@ -517,16 +781,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   clearUploadError: () => set({ uploadError: null }),
 
   setModelType: (type) =>
-    set((state) => ({
-      modelType: type,
-      modelTypeOverridden: type !== state.activeSkin.detectedModelType,
-    })),
+    set((state) => {
+      const synced = autoSyncSavedPresetList(state, { modelType: type });
+      return {
+        modelType: type,
+        modelTypeOverridden: type !== state.activeSkin.detectedModelType,
+        ...(synced ? { savedSkinPresets: synced } : {}),
+      };
+    }),
 
   resetModelTypeAuto: () =>
-    set((state) => ({
-      modelType: state.activeSkin.detectedModelType,
-      modelTypeOverridden: false,
-    })),
+    set((state) => {
+      const nextType = state.activeSkin.detectedModelType;
+      const synced = autoSyncSavedPresetList(state, { modelType: nextType });
+      return {
+        modelType: nextType,
+        modelTypeOverridden: false,
+        ...(synced ? { savedSkinPresets: synced } : {}),
+      };
+    }),
 
   setExtrusionDepth: (depth) => {
     const clamped = Math.max(0.4, Math.min(1.0, depth));
@@ -536,28 +809,43 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       extrusionDepth: clamped,
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
+      backgroundRunEnabled: s.backgroundRunEnabled,
     });
-    set({ extrusionDepth: clamped });
+    const synced = autoSyncSavedPresetList(s, { extrusionDepth: clamped });
+    set({
+      extrusionDepth: clamped,
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   toggleOuterLayer: (key) =>
-    set((state) => ({
-      outerLayers: {
+    set((state) => {
+      const nextOuterLayers = {
         ...state.outerLayers,
         [key]: !state.outerLayers[key],
-      },
-    })),
+      };
+      const synced = autoSyncSavedPresetList(state, { outerLayers: nextOuterLayers });
+      return {
+        outerLayers: nextOuterLayers,
+        ...(synced ? { savedSkinPresets: synced } : {}),
+      };
+    }),
 
   setAllOuterLayers: (visible) =>
-    set({
-      outerLayers: {
+    set((state) => {
+      const nextOuterLayers = {
         hat: visible,
         jacket: visible,
         leftSleeve: visible,
         rightSleeve: visible,
         leftPants: visible,
         rightPants: visible,
-      },
+      };
+      const synced = autoSyncSavedPresetList(state, { outerLayers: nextOuterLayers });
+      return {
+        outerLayers: nextOuterLayers,
+        ...(synced ? { savedSkinPresets: synced } : {}),
+      };
     }),
 
   setRigMetrics: (metrics) => set({ rigMetrics: metrics }),
@@ -590,7 +878,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       grid: nextGrid,
     };
     saveFaceMapToStorage(state.activeSkin.id, nextMap);
-    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+    const synced = autoSyncSavedPresetList(state, { faceMap: nextMap });
+    set({
+      faceMap: nextMap,
+      lastSavedAt: Date.now(),
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   setEyelidColor: (hex) => {
@@ -600,7 +893,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       eyelidColor: hex,
     };
     saveFaceMapToStorage(state.activeSkin.id, nextMap);
-    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+    const synced = autoSyncSavedPresetList(state, { faceMap: nextMap });
+    set({
+      faceMap: nextMap,
+      lastSavedAt: Date.now(),
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   setMouthInteriorColor: (hex) => {
@@ -610,7 +908,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       mouthInteriorColor: hex,
     };
     saveFaceMapToStorage(state.activeSkin.id, nextMap);
-    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+    const synced = autoSyncSavedPresetList(state, { faceMap: nextMap });
+    set({
+      faceMap: nextMap,
+      lastSavedAt: Date.now(),
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   setPupilScale: (scale) => {
@@ -620,7 +923,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       pupilScale: sanitizePupilScale(scale),
     };
     saveFaceMapToStorage(state.activeSkin.id, nextMap);
-    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+    const synced = autoSyncSavedPresetList(state, { faceMap: nextMap });
+    set({
+      faceMap: nextMap,
+      lastSavedAt: Date.now(),
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   setPupilAutoAdapt: (enabled) => {
@@ -630,7 +938,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       pupilAutoAdapt: enabled,
     };
     saveFaceMapToStorage(state.activeSkin.id, nextMap);
-    set({ faceMap: nextMap, lastSavedAt: Date.now() });
+    const synced = autoSyncSavedPresetList(state, { faceMap: nextMap });
+    set({
+      faceMap: nextMap,
+      lastSavedAt: Date.now(),
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   runSmartAutoMap: () => {
@@ -642,11 +955,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       pupilAutoAdapt: state.faceMap.pupilAutoAdapt !== false,
     };
     saveFaceMapToStorage(state.activeSkin.id, nextMap);
+    const synced = autoSyncSavedPresetList(state, { faceMap: nextMap });
     set({
       faceMap: nextMap,
       lastSavedAt: Date.now(),
       profileMessage: 'Smart Auto-Map applied',
       profileError: null,
+      ...(synced ? { savedSkinPresets: synced } : {}),
     });
   },
 
@@ -660,7 +975,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       pupilAutoAdapt: state.faceMap.pupilAutoAdapt !== false,
     };
     saveFaceMapToStorage(state.activeSkin.id, cleared);
-    set({ faceMap: cleared, lastSavedAt: Date.now() });
+    const synced = autoSyncSavedPresetList(state, { faceMap: cleared });
+    set({
+      faceMap: cleared,
+      lastSavedAt: Date.now(),
+      ...(synced ? { savedSkinPresets: synced } : {}),
+    });
   },
 
   setFaceBlendshape: (key, value) =>
@@ -865,9 +1185,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   startWebcamTracking: async () => {
     set({ webcamStatus: 'loading', trackingError: null });
     try {
-      studioTrackingController.updateSettings(get().trackingSettings);
-      await studioTrackingController.startWebcam();
-      set({ webcamStatus: 'active', trackingError: null });
+      const state = get();
+      studioTrackingController.updateSettings(state.trackingSettings);
+      await studioTrackingController.startWebcam(state.selectedCameraId);
+      const effectiveId = studioTrackingController.getSelectedCameraId();
+      if (effectiveId !== state.selectedCameraId) {
+        savePreferredCameraId(effectiveId);
+      }
+      set({
+        webcamStatus: 'active',
+        selectedCameraId: effectiveId,
+        trackingError: null,
+      });
+      // Permission is now granted — refresh list immediately so real camera names appear
+      void get().refreshCameraDevices();
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Unable to start webcam face tracking.';
@@ -878,6 +1209,65 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   stopWebcamTracking: () => {
     studioTrackingController.stopWebcam();
     set({ webcamStatus: 'idle' });
+  },
+
+  refreshCameraDevices: async () => {
+    set({ isLoadingCameras: true });
+    try {
+      const { devices, permissionNeeded } =
+        await studioTrackingController.listCameraDevices();
+      const currentSelected = get().selectedCameraId;
+      const resolvedId = resolvePreferredCameraId(currentSelected, devices);
+      if (resolvedId !== currentSelected) {
+        studioTrackingController.setSelectedCameraId(resolvedId);
+        savePreferredCameraId(resolvedId);
+      }
+      set({
+        cameraDevices: devices,
+        selectedCameraId: resolvedId,
+        cameraPermissionNeeded: permissionNeeded,
+        isLoadingCameras: false,
+      });
+    } catch {
+      set({ isLoadingCameras: false });
+    }
+  },
+
+  selectCameraDevice: async (deviceId) => {
+    const trimmed = deviceId.trim();
+    const prevId = get().selectedCameraId;
+    savePreferredCameraId(trimmed);
+    studioTrackingController.setSelectedCameraId(trimmed);
+    set({ selectedCameraId: trimmed, trackingError: null });
+
+    if (get().webcamStatus !== 'active') {
+      return;
+    }
+
+    set({ isSwitchingCamera: true, trackingError: null });
+    try {
+      await studioTrackingController.switchCamera(trimmed);
+      const effectiveId = studioTrackingController.getSelectedCameraId();
+      if (effectiveId !== trimmed) {
+        savePreferredCameraId(effectiveId);
+      }
+      set({
+        selectedCameraId: effectiveId,
+        isSwitchingCamera: false,
+        trackingError: null,
+      });
+    } catch (err) {
+      // Restore previous camera selection in UI if live switch failed while old stream kept running
+      savePreferredCameraId(prevId);
+      studioTrackingController.setSelectedCameraId(prevId);
+      const message =
+        err instanceof Error ? err.message : 'Unable to switch to selected camera.';
+      set({
+        selectedCameraId: prevId,
+        isSwitchingCamera: false,
+        trackingError: message,
+      });
+    }
   },
 
   startMicLipSync: async () => {
@@ -942,7 +1332,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   setFaceProp: (face) => {
@@ -954,7 +1345,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   setBackProp: (back) => {
@@ -966,7 +1358,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   setHandProp: (hand) => {
@@ -978,7 +1371,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   updatePropTransform: (slot, partial) => {
@@ -1001,7 +1395,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   resetPropTransform: (slot) => {
@@ -1020,7 +1415,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   resetProps: () => {
@@ -1038,7 +1434,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       fpsLimit: s.fpsLimit,
       lowRamMode: s.lowRamMode,
     });
-    set({ props: nextProps });
+    const synced = autoSyncSavedPresetList(s, { props: nextProps });
+    set({ props: nextProps, ...(synced ? { savedSkinPresets: synced } : {}) });
   },
 
   requestSnapshotPng: (forceTransparent = false) =>
